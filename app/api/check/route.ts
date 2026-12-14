@@ -271,9 +271,9 @@ export async function POST(request: NextRequest) {
       const fallback = await callChat(
         "https://openrouter.ai/api/v1/chat/completions",
         fallbackKey,
-        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "meta/muse-ember-1.1:free",
         prompt,
-        120000,
+        90000,
       );
       if (fallback.status === "ok") {
         return NextResponse.json(fallback.result);
@@ -284,9 +284,9 @@ export async function POST(request: NextRequest) {
       const lastResort = await callChat(
         "https://openrouter.ai/api/v1/chat/completions",
         fallbackKey,
-        "meta/muse-ember-1.1:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
         prompt,
-        90000,
+        120000,
       );
       if (lastResort.status === "ok") {
         return NextResponse.json(lastResort.result);
