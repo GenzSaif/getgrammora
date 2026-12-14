@@ -131,6 +131,71 @@ function parseResult(raw: string) {
   return { score, tone, corrected: parsed.corrected, suggestions };
 }
 
+type Attempt =
+  | { status: "ok"; result: NonNullable<ReturnType<typeof parseResult>> }
+  | { status: "rate_limited" }
+  | { status: "timeout" }
+  | { status: "unreadable" }
+  | { status: "failed" };
+
+/**
+ * One chat-completion attempt against an OpenAI-compatible endpoint.
+ * A rate-limit/quota failure is reported distinctly so the caller can
+ * decide whether a fallback attempt is allowed; every other failure is
+ * final. Provider details never leave this function.
+ */
+async function callChat(
+  url: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  timeoutMs: number,
+): Promise<Attempt> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        // Required: providers reject default server user agents with 403.
+        "User-Agent": "Mozilla/5.0 (compatible; Grammora/1.0)",
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 2000,
+        messages: [{ role: "user", content: prompt }],
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { status: "timeout" };
+  }
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "");
+    if (
+      response.status === 429 ||
+      /rate[\s_-]?limit|quota|too many requests/i.test(bodyText)
+    ) {
+      return { status: "rate_limited" };
+    }
+    return { status: "failed" };
+  }
+
+  const data = (await response.json().catch(() => null)) as {
+    choices?: { message?: { content?: string } }[];
+  } | null;
+  const content = data?.choices?.[0]?.message?.content ?? "";
+  const result = parseResult(content);
+  if (!result) return { status: "unreadable" };
+  return { status: "ok", result };
+}
+
+// Allow time for the slower fallback attempt when it is needed.
+export const maxDuration = 180;
+
 export async function POST(request: NextRequest) {
   const ip =
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
@@ -183,34 +248,36 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let response: Response;
-  try {
-    response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        // Required: the provider rejects default server user agents with 403.
-        "User-Agent": "Mozilla/5.0 (compatible; Grammora/1.0)",
-      },
-      body: JSON.stringify({
-        model: "openai/gpt-oss-120b",
-        temperature: 0.2,
-        max_tokens: 2000,
-        messages: [
-          { role: "user", content: buildPrompt(text, mode, variant) },
-        ],
-      }),
-      signal: AbortSignal.timeout(45000),
-    });
-  } catch {
-    return NextResponse.json(
-      { error: "The writing service took too long. Please try again." },
-      { status: 502 },
-    );
+  const prompt = buildPrompt(text, mode, variant);
+
+  const primary = await callChat(
+    "https://api.groq.com/openai/v1/chat/completions",
+    apiKey,
+    "openai/gpt-oss-120b",
+    prompt,
+    45000,
+  );
+  if (primary.status === "ok") {
+    return NextResponse.json(primary.result);
   }
 
-  if (response.status === 429) {
+  if (primary.status === "rate_limited") {
+    // The primary free quota is exhausted. Only now — never as a first
+    // choice and never for other errors — retry once via the fallback
+    // provider, if one is configured.
+    const fallbackKey = process.env.OPENROUTER_API_KEY;
+    if (fallbackKey) {
+      const fallback = await callChat(
+        "https://openrouter.ai/api/v1/chat/completions",
+        fallbackKey,
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        prompt,
+        120000,
+      );
+      if (fallback.status === "ok") {
+        return NextResponse.json(fallback.result);
+      }
+    }
     return NextResponse.json(
       {
         error:
@@ -219,24 +286,21 @@ export async function POST(request: NextRequest) {
       { status: 429 },
     );
   }
-  if (!response.ok) {
+
+  if (primary.status === "timeout") {
     return NextResponse.json(
-      { error: "The writing service could not complete this check. Please try again." },
+      { error: "The writing service took too long. Please try again." },
       { status: 502 },
     );
   }
-
-  const data = (await response.json().catch(() => null)) as {
-    choices?: { message?: { content?: string } }[];
-  } | null;
-  const content = data?.choices?.[0]?.message?.content ?? "";
-  const result = parseResult(content);
-  if (!result) {
+  if (primary.status === "unreadable") {
     return NextResponse.json(
       { error: "The result could not be read. Please try again." },
       { status: 502 },
     );
   }
-
-  return NextResponse.json(result);
+  return NextResponse.json(
+    { error: "The writing service could not complete this check. Please try again." },
+    { status: 502 },
+  );
 }
