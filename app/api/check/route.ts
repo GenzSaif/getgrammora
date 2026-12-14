@@ -74,17 +74,58 @@ interface RawResult {
   suggestions?: unknown;
 }
 
+/**
+ * Salvage a truncated reply: if the JSON was cut off (for example the
+ * model ran out of output budget part-way through the suggestions) but
+ * a complete "corrected" string made it through, return that with the
+ * score/tone if they are present and no suggestions, rather than
+ * failing the whole check.
+ */
+function salvageResult(cleaned: string) {
+  const stringField = (name: string): string | null => {
+    const match = cleaned.match(
+      new RegExp(`"${name}"\\s*:\\s*("(?:\\\\.|[^"\\\\])*")`),
+    );
+    if (!match) return null;
+    try {
+      const value = JSON.parse(match[1]) as unknown;
+      return typeof value === "string" ? value : null;
+    } catch {
+      return null;
+    }
+  };
+  const corrected = stringField("corrected");
+  if (!corrected || !corrected.trim()) return null;
+  const scoreMatch = cleaned.match(/"score"\s*:\s*(\d+(?:\.\d+)?)/);
+  const scoreNum = scoreMatch ? Number(scoreMatch[1]) : NaN;
+  const score = Number.isFinite(scoreNum)
+    ? Math.min(100, Math.max(5, Math.round(scoreNum)))
+    : 50;
+  const toneRaw = stringField("tone");
+  const tone = toneRaw && toneRaw.trim() ? toneRaw.trim().slice(0, 30) : "neutral";
+  return { score, tone, corrected, suggestions: [] as never[] };
+}
+
 function parseResult(raw: string) {
   const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  let parsed: RawResult;
-  try {
-    parsed = JSON.parse(cleaned.slice(start, end + 1)) as RawResult;
-  } catch {
-    return null;
+  if (start === -1) return null;
+  let parsed: RawResult | null = null;
+  if (end > start) {
+    const candidate = cleaned.slice(start, end + 1);
+    try {
+      parsed = JSON.parse(candidate) as RawResult;
+    } catch {
+      // Tolerate trailing commas before } or ], a common model slip.
+      try {
+        parsed = JSON.parse(candidate.replace(/,\s*([}\]])/g, "$1")) as RawResult;
+      } catch {
+        parsed = null;
+      }
+    }
   }
+  if (!parsed) return salvageResult(cleaned);
   if (typeof parsed.corrected !== "string" || !parsed.corrected.trim()) {
     return null;
   }
@@ -151,6 +192,7 @@ async function callChat(
   model: string,
   prompt: string,
   timeoutMs: number,
+  extraFields: Record<string, unknown> = {},
 ): Promise<Attempt> {
   let response: Response;
   try {
@@ -165,7 +207,12 @@ async function callChat(
       body: JSON.stringify({
         model,
         temperature: 0.2,
-        max_tokens: 2000,
+        // Generous budget: these are reasoning models, and their
+        // reasoning tokens count against max_tokens. At 2000 the JSON
+        // reply for longer texts was truncated mid-object and became
+        // unparseable on every provider.
+        max_tokens: 8000,
+        ...extraFields,
         messages: [{ role: "user", content: prompt }],
       }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -264,6 +311,9 @@ export async function POST(request: NextRequest) {
       "openai/gpt-oss-120b",
       prompt,
       45000,
+      // Groq supports reasoning_effort for gpt-oss; low keeps the
+      // reasoning short so the JSON reply is not crowded out.
+      { reasoning_effort: "low" },
     );
     if (primary.status === "ok") {
       return NextResponse.json(primary.result);
