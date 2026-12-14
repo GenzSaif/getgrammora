@@ -1,121 +1,181 @@
-/**
- * Instant on-device fixes. Deliberately conservative: anything that might be
- * intentional (abbreviations like "e.g.", initials like "A.B. Rahman",
- * "had had", URLs, headings, code like "i = 0") is left alone.
- */
+/** Instant on-device fixes — no waiting, shown live while typing.
+ *  Each detector is careful about false positives: abbreviations
+ *  ("e.g. the"), initials ("A. B. Rahman"), legitimate repeated words
+ *  ("had had"), list indentation, URLs and headings must not be
+ *  "fixed" into something worse. */
 
 export interface InstantFix {
+  id: string;
   label: string;
   count: number;
+  apply: (t: string) => string;
 }
 
-export interface InstantResult {
-  fixed: string;
-  fixes: InstantFix[];
-}
-
-const URL_RE = /(https?:\/\/[^\s]+|www\.[^\s]+|[^\s@]+@[^\s@]+\.[^\s@]+)/gi;
+const LEGIT_REPEATS = new Set(["had had", "that that", "ha ha", "is is"]);
 const ABBREVIATIONS = new Set([
-  "e.g", "i.e", "etc", "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "vs",
-  "approx", "fig", "no", "st", "ave", "dept", "est", "inc", "ltd", "co",
+  "e.g", "i.e", "etc", "dr", "mr", "mrs", "ms", "prof", "st", "vs",
+  "approx", "fig", "no", "al", "inc", "ltd", "jr", "sr",
 ]);
-const REPEAT_OK = new Set(["had", "that", "can", "is", "ha", "very"]);
 
-function isHeadingLine(line: string): boolean {
-  return /^\s{0,3}#{1,6}\s/.test(line);
-}
-
-function fixSegment(segment: string, counts: Map<string, number>): string {
-  let out = segment;
-  const bump = (label: string, n: number) => {
-    if (n > 0) counts.set(label, (counts.get(label) ?? 0) + n);
-  };
-
-  // Repeated words ("the the" -> "the"), sparing legitimate pairs.
-  out = out.replace(/\b([A-Za-z]+)(\s+)\1\b/gi, (m, word: string) => {
-    if (REPEAT_OK.has(word.toLowerCase())) return m;
-    bump("Repeated word removed", 1);
-    return word;
-  });
-
-  // Double spaces (not line-leading indentation).
-  out = out.replace(/([^\s]) {2,}/g, (_m, before: string) => {
-    bump("Extra spaces removed", 1);
-    return `${before} `;
-  });
-
-  // Space before punctuation.
-  out = out.replace(/\s+([,.!?;:])/g, (_m, p: string) => {
-    bump("Space before punctuation removed", 1);
-    return p;
-  });
-
-  // Lone "i" -> "I", but not code like "i = 0" or "i++".
-  out = out.replace(
-    /(^|[\s("'])i(?=$|[\s,.!?;:'")])/g,
-    (m, before: string, offset: number, whole: string) => {
-      const after = whole.slice(offset + m.length).trimStart();
-      if (/^[=+<>*/%-]/.test(after)) return m; // code, e.g. "i = 0"
-      bump('“i” capitalised', 1);
-      return `${before}I`;
-    },
-  );
-
-  // Sentence capitalisation, skipping abbreviations and initials.
-  out = out.replace(
-    /(^|[.!?]\s+)([a-z])/g,
-    (m, before: string, letter: string, offset: number, whole: string) => {
-      // Code like "i = 0" at a sentence start is not a sentence.
-      const after = whole.slice(offset + m.length).trimStart();
-      if (/^[=+<>*/%-]/.test(after)) return m;
-      if (before.trim() !== "") {
-        // Look back at the token before the full stop.
-        const upto = whole.slice(0, offset);
-        const tokenMatch = upto.match(/([A-Za-z]+(?:\.[A-Za-z]+)*)$/);
-        const token = tokenMatch ? tokenMatch[1].toLowerCase() : "";
-        if (ABBREVIATIONS.has(token)) return m;
-        // Initials: "A. rahman" style single capital letter before the stop.
-        if (/^[A-Z]$/.test(tokenMatch?.[1] ?? "")) return m;
-        // Decimal-ish or version strings handled by \s+ requirement already.
-      }
-      bump("Sentence capitalised", 1);
-      return before + letter.toUpperCase();
-    },
-  );
-
+/** Indices of letters that should start a capitalised sentence. */
+function capitalIndices(text: string): number[] {
+  const out: number[] = [];
+  const re = /(^|[.!?]\s+|\n\s*)([a-z])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const sep = m[1] ?? "";
+    const letterAt = m.index + sep.length;
+    if (/^[.!?]/.test(sep)) {
+      const before = text.slice(0, m.index);
+      if (before.endsWith("..")) continue; // ellipsis, not a new sentence
+      const word = before
+        .match(/([A-Za-z]+(?:\.[A-Za-z]+)*)$/)?.[1]
+        ?.toLowerCase();
+      if (word && (ABBREVIATIONS.has(word) || word.length === 1)) continue;
+    } else if (sep.includes("\n")) {
+      // A new line is only a new sentence after sentence punctuation or
+      // a blank line — not every list item or line of a poem.
+      const before = text.slice(0, m.index).trimEnd();
+      const blankLine = /\n\s*\n/.test(sep);
+      if (before && !blankLine && !/[.!?:]$/.test(before)) continue;
+    }
+    out.push(letterAt);
+  }
   return out;
 }
 
-export function instantFixes(text: string): InstantResult {
-  if (!text.trim()) return { fixed: text, fixes: [] };
-  const counts = new Map<string, number>();
-
-  const lines = text.split("\n");
-  const fixedLines = lines.map((line) => {
-    if (isHeadingLine(line)) return line;
-    // Protect URLs and emails from every fix.
-    const parts = line.split(URL_RE);
-    return parts
-      .map((part, i) => (i % 2 === 1 ? part : fixSegment(part, counts)))
-      .join("");
-  });
-
-  let fixed = fixedLines.join("\n");
-
-  // Final full stop for a sentence-like ending.
-  const trimmed = fixed.trimEnd();
-  const lastLine = trimmed.split("\n").pop() ?? "";
-  if (
-    trimmed.length >= 20 &&
-    /\s/.test(lastLine) &&
-    /[A-Za-z0-9]$/.test(trimmed) &&
-    !isHeadingLine(lastLine) &&
-    !/(https?:\/\/|www\.)/.test(lastLine.split(/\s+/).pop() ?? "")
-  ) {
-    fixed = `${trimmed}.`;
-    counts.set("Full stop added", (counts.get("Full stop added") ?? 0) + 1);
+/** Positions where a space is missing after punctuation. */
+function missingSpaceAt(text: string): number[] {
+  const out: number[] = [];
+  const re = /([,!?;:])(?=[A-Za-z])|\.(?=[A-Z])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0] === ".") {
+      // Initials: "A.B. Rahman" and "U.S.A" keep their tight dots.
+      const prev = text[m.index - 1] ?? "";
+      const prevPrev = text[m.index - 2] ?? "";
+      if (/[A-Z]/.test(prev) && (m.index < 2 || /[\s.]/.test(prevPrev))) continue;
+    }
+    out.push(m.index + 1);
   }
+  return out;
+}
 
-  const fixes = [...counts.entries()].map(([label, count]) => ({ label, count }));
-  return { fixed, fixes };
+export function instantFixes(text: string): InstantFix[] {
+  if (!text.trim()) return [];
+  const fixes: InstantFix[] = [];
+  const count = (re: RegExp) => text.match(re)?.length ?? 0;
+
+  const repeatRe = /\b([A-Za-z]{2,})(\s+\1\b)+/gi;
+  const repeats = [...text.matchAll(repeatRe)].filter(
+    (m) =>
+      !LEGIT_REPEATS.has(
+        `${(m[1] ?? "").toLowerCase()} ${(m[1] ?? "").toLowerCase()}`,
+      ),
+  );
+  if (repeats.length)
+    fixes.push({
+      id: "repeat",
+      label: "Repeated word",
+      count: repeats.length,
+      apply: (t) =>
+        t.replace(repeatRe, (whole, word: string) =>
+          LEGIT_REPEATS.has(`${word.toLowerCase()} ${word.toLowerCase()}`)
+            ? whole
+            : word,
+        ),
+    });
+
+  // Collapse runs of spaces inside a line only — leading indentation
+  // (lists, quoted code) is left alone.
+  const dbl = count(/(?<=\S)[ \t]{2,}(?=\S)/g);
+  if (dbl)
+    fixes.push({
+      id: "spaces",
+      label: "Double spaces",
+      count: dbl,
+      apply: (t) => t.replace(/(?<=\S)[ \t]{2,}(?=\S)/g, " "),
+    });
+
+  const before = count(/[ \t]+([,.!?;:])(?![)\]])/g);
+  if (before)
+    fixes.push({
+      id: "before",
+      label: "Space before punctuation",
+      count: before,
+      apply: (t) => t.replace(/[ \t]+([,.!?;:])(?![)\]])/g, "$1"),
+    });
+
+  const missing = missingSpaceAt(text);
+  if (missing.length)
+    fixes.push({
+      id: "after",
+      label: "Missing space after punctuation",
+      count: missing.length,
+      apply: (t) => {
+        let out = t;
+        for (const at of missingSpaceAt(t).reverse())
+          out = out.slice(0, at) + " " + out.slice(at);
+        return out;
+      },
+    });
+
+  const caps = capitalIndices(text);
+  if (caps.length)
+    fixes.push({
+      id: "caps",
+      label: "Capital letter to start a sentence",
+      count: caps.length,
+      apply: (t) => {
+        let out = t;
+        for (const at of capitalIndices(t).reverse()) {
+          out =
+            out.slice(0, at) +
+            (out[at] ?? "").toUpperCase() +
+            out.slice(at + 1);
+        }
+        return out;
+      },
+    });
+
+  // Lone "i" is the pronoun — unless it sits in code/math ("i = 0").
+  const loneI = [...text.matchAll(/\bi\b/g)].filter((m) => {
+    const after = text.slice(m.index + 1).match(/^\s*(.)/)?.[1] ?? "";
+    const beforeCh = text.slice(0, m.index).match(/(.)\s*$/)?.[1] ?? "";
+    return !/[=+\-*/<>]/.test(after) && !/[=+\-*/<>]/.test(beforeCh);
+  });
+  if (loneI.length)
+    fixes.push({
+      id: "lone-i",
+      label: "\u201ci\u201d should be \u201cI\u201d",
+      count: loneI.length,
+      apply: (t) => t.replace(/\bi\b(?![ \t]*[=+\-*/<>])/g, "I"),
+    });
+
+  const trimmed = text.trimEnd();
+  const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
+  const lastToken = lastLine.split(/\s+/).pop() ?? "";
+  const looksLikeLink =
+    /:\/\//.test(lastToken) ||
+    /^www\./i.test(lastToken) ||
+    lastToken.includes("@") ||
+    /^[\w-]+\.[a-z]{2,}(\/\S*)?$/i.test(lastToken);
+  const looksLikeHeading =
+    !/[.!?]/.test(trimmed) && lastLine.split(/\s+/).length <= 4;
+  const looksLikeListItem = /^[-*\u2022]|^\d+[.)]/.test(lastLine);
+  if (
+    trimmed.includes(" ") &&
+    /[A-Za-z0-9]$/.test(trimmed) &&
+    !looksLikeLink &&
+    !looksLikeHeading &&
+    !looksLikeListItem
+  ) {
+    fixes.push({
+      id: "fullstop",
+      label: "Full stop at the end",
+      count: 1,
+      apply: (t) => t.trimEnd() + ".",
+    });
+  }
+  return fixes;
 }

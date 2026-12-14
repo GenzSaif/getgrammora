@@ -1,60 +1,86 @@
 export interface TextStats {
   words: number;
-  characters: number;
+  chars: number;
   sentences: number;
-  readingSeconds: number;
-  readability: string | null;
-}
-
-function countSyllables(word: string): number {
-  const w = word.toLowerCase().replace(/[^a-z]/g, "");
-  if (!w) return 0;
-  if (w.length <= 3) return 1;
-  const groups = w
-    .replace(/(?:[^laeiouy]e|ed|es)$/, "")
-    .replace(/^y/, "")
-    .match(/[aeiouy]{1,2}/g);
-  return Math.max(1, groups ? groups.length : 1);
+  readability: number | null;
+  grade: number | null;
+  readSecs: number;
 }
 
 export function textStats(text: string): TextStats {
   const trimmed = text.trim();
-  const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
-  const sentenceMatches = trimmed.match(/[^.!?]+[.!?]+/g);
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  // Abbreviations ("Dr.", "e.g.") and decimals are not sentence ends.
+  const forSentences = trimmed
+    .replace(/\b(?:e\.g|i\.e|etc|dr|mr|mrs|ms|prof|st|vs|approx|fig|no)\./gi, "x")
+    .replace(/\b[A-Z]\./g, "x")
+    .replace(/(\d)\.(\d)/g, "$1x$2");
   const sentences = trimmed
-    ? Math.max(1, sentenceMatches ? sentenceMatches.length : 1)
+    ? (forSentences.match(/[.!?]+(?=\s|$)/g) ?? []).length || 1
     : 0;
-
-  let readability: string | null = null;
-  const hasBangla = /[\u0980-\u09FF]/.test(text);
-  if (words.length >= 20 && !hasBangla) {
-    const syllables = words.reduce((sum, w) => sum + countSyllables(w), 0);
-    const grade =
-      0.39 * (words.length / sentences) +
-      11.8 * (syllables / words.length) -
-      15.59;
-    const g = Math.max(1, Math.round(grade));
-    const label =
-      g <= 6 ? "Very easy to read" :
-      g <= 9 ? "Easy to read" :
-      g <= 12 ? "Fairly easy to read" :
-      g <= 16 ? "Fairly hard to read" :
-      "Hard to read";
-    readability = `${label} · grade ${g} level`;
+  const syllables = trimmed
+    ? trimmed
+        .toLowerCase()
+        .split(/\s+/)
+        .reduce((n, w) => {
+          const letters = w.replace(/[^a-z]/g, "");
+          const groups = letters.match(/[aeiouy]+/g);
+          let count = groups ? groups.length : 1;
+          // Silent final "e" ("make", "please") is not a syllable.
+          if (
+            count > 1 &&
+            /[^aeiouy]e$/.test(letters) &&
+            !/[^aeiouy]le$/.test(letters)
+          )
+            count -= 1;
+          return n + Math.max(1, count);
+        }, 0)
+    : 0;
+  let readability: number | null = null;
+  let grade: number | null = null;
+  // Flesch scores only mean anything for Latin-script English — showing a
+  // "grade level" for Bangla text would be invented nonsense.
+  const latinLetters = (trimmed.match(/[A-Za-z]/g) ?? []).length;
+  const allLetters = (trimmed.match(/\p{L}/gu) ?? []).length;
+  const mostlyLatin = allLetters > 0 && latinLetters / allLetters > 0.8;
+  if (words >= 10 && sentences > 0 && mostlyLatin) {
+    const ease =
+      206.835 - 1.015 * (words / sentences) - 84.6 * (syllables / words);
+    readability = Math.max(0, Math.min(100, Math.round(ease)));
+    const fk = 0.39 * (words / sentences) + 11.8 * (syllables / words) - 15.59;
+    grade = Math.max(1, Math.min(16, Math.round(fk)));
   }
-
-  return {
-    words: words.length,
-    characters: text.length,
-    sentences,
-    readingSeconds: Math.round((words.length / 200) * 60),
-    readability,
-  };
+  const readSecs = words > 0 ? Math.max(1, Math.round((words / 200) * 60)) : 0;
+  return { words, chars: text.length, sentences, readability, grade, readSecs };
 }
 
-export function formatReadingTime(seconds: number): string {
-  if (seconds < 5) return "a few seconds";
-  if (seconds < 60) return `${seconds} sec read`;
-  const mins = Math.round(seconds / 60);
-  return `${mins} min read`;
+export function readabilityLabel(score: number): string {
+  if (score >= 80) return "Very easy to read";
+  if (score >= 60) return "Easy to read";
+  if (score >= 45) return "Fairly clear";
+  if (score >= 30) return "A bit hard to read";
+  return "Hard to read";
+}
+
+export function scoreLabel(score: number): string {
+  if (score >= 90) return "Excellent writing";
+  if (score >= 75) return "Good — a few small fixes";
+  if (score >= 55) return "Understandable, needs work";
+  if (score >= 35) return "Many mistakes to fix";
+  return "Hard to understand — let's clean it up";
+}
+
+/** Where the detected tone sits on a formal→casual scale (0–4), from the
+ *  model's own tone words. Null when the tone doesn't map clearly —
+ *  then no meter is shown rather than inventing a position. */
+export function tonePosition(tone: string): number | null {
+  const t = tone.toLowerCase();
+  // "informal" contains "formal" — check the casual end first and use
+  // word boundaries so the meter never points the wrong way.
+  if (/\bcasual\b|\binformal\b|playful|relaxed|conversational/.test(t)) return 4;
+  if (/\bformal\b|professional|official|academic/.test(t)) return 0;
+  if (/polite|respectful|courteous|serious/.test(t)) return 1;
+  if (/neutral|clear|informative|direct|balanced/.test(t)) return 2;
+  if (/friendly|warm|kind|gentle/.test(t)) return 3;
+  return null;
 }

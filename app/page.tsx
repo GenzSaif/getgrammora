@@ -1,858 +1,1622 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+/**
+ * Grammora — public website. This is the same Grammora as the app:
+ * same layout, colours, words and behaviour. Everything personal
+ * (draft, history, settings) lives in this visitor's browser only;
+ * checks go through the server route in app/api/check.
+ */
+
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CHAR_LIMIT,
-  CheckResult,
-  HistoryItem,
+  EXAMPLES,
   MODES,
-  Mode,
-  Theme,
-  Variant,
+  type Check,
+  type CheckResult,
+  type Mode,
+  type Suggestion,
+  type Tab,
+  type Theme,
+  type Variant,
 } from "@/lib/types";
 import { instantFixes } from "@/lib/instant";
-import { diffWords, wordsChanged } from "@/lib/diff";
-import { formatReadingTime, textStats } from "@/lib/stats";
+import { changedWords, diffTokens } from "@/lib/diff";
+import {
+  readabilityLabel,
+  scoreLabel,
+  textStats,
+  tonePosition,
+} from "@/lib/stats";
 
-type View = "write" | "history" | "settings";
-type SuggestionState = "pending" | "accepted" | "dismissed";
+const MAX_CHARS = CHAR_LIMIT;
 
-const LS = {
-  draft: "grammora:draft",
-  history: "grammora:history",
-  theme: "grammora:theme",
-  variant: "grammora:variant",
-  defaultMode: "grammora:default-mode",
+/** localStorage can throw (private mode, storage full) — never let a
+ *  draft save crash the editor. */
+function lsGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function lsSet(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function lsRemove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* nothing to clean */
+  }
+}
+
+const TYPE_STYLE: Record<
+  Suggestion["type"],
+  { label: string; color: string; bg: string }
+> = {
+  grammar: { label: "Grammar", color: "var(--type-grammar)", bg: "var(--type-grammar-bg)" },
+  spelling: { label: "Spelling", color: "var(--type-spelling)", bg: "var(--type-spelling-bg)" },
+  punctuation: { label: "Punctuation", color: "var(--type-punctuation)", bg: "var(--type-punctuation-bg)" },
+  clarity: { label: "Clarity", color: "var(--type-clarity)", bg: "var(--type-clarity-bg)" },
+  tone: { label: "Tone", color: "var(--type-tone)", bg: "var(--type-tone-bg)" },
 };
 
-function load<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
+function Icon({ d, size = 20 }: { d: string; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={d} />
+    </svg>
+  );
 }
-
-function save(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* storage full or unavailable; the app keeps working without it */
-  }
-}
-
-function tonePosition(tone: string): number {
-  const t = tone.toLowerCase();
-  if (t.includes("formal") && !t.includes("informal")) return 8;
-  if (t.includes("academic") || t.includes("professional")) return 16;
-  if (t.includes("confident") || t.includes("neutral")) return 50;
-  if (t.includes("friendly") || t.includes("warm")) return 78;
-  if (t.includes("casual") || t.includes("informal")) return 90;
-  return 50;
-}
+const I = {
+  pen: "M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z",
+  check: "M20 6 9 17l-5-5",
+  copy: "M8 8h12v12H8z M4 4h12v12",
+  trash: "M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z M12 7v5l3 2",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z",
+  paste: "M8 2h8v4H8z M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2",
+  x: "M18 6 6 18 M6 6l12 12",
+  search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z M21 21l-4.3-4.3",
+  spark: "M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z",
+  redo: "M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6",
+  download: "M12 3v12 M6 10l6 6 6-6 M4 21h16",
+  share: "M12 15V3 M7 7l5-4 5 4 M5 12v8h14v-8",
+  undo: "M9 14 4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3",
+};
 
 function ScoreRing({ score }: { score: number }) {
-  const [shown, setShown] = useState(0);
+  const r = 30;
+  const c = 2 * Math.PI * r;
+  // The number is always the true score; only the ring sweeps in.
+  const [swept, setSwept] = useState(false);
   useEffect(() => {
-    const start = performance.now();
-    let raf = 0;
-    const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / 900);
-      setShown(Math.round(score * (1 - Math.pow(1 - p, 3))));
-      if (p < 1) raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    setSwept(false);
+    const timer = window.setTimeout(() => setSwept(true), 60);
+    return () => window.clearTimeout(timer);
   }, [score]);
-  const r = 40;
-  const circumference = 2 * Math.PI * r;
+  const stroke =
+    score >= 75 ? "url(#score-grad)" : score >= 50 ? "var(--warn)" : "var(--danger)";
   return (
-    <div className="score-ring" aria-label={`Score ${score} out of 100`}>
-      <svg width="92" height="92" viewBox="0 0 92 92">
-        <circle className="track" cx="46" cy="46" r={r} fill="none" strokeWidth="8" />
+    <div
+      className="score-ring"
+      role="img"
+      aria-label={`Writing score ${score} out of 100`}
+    >
+      <svg width="84" height="84" viewBox="0 0 84 84">
+        <defs>
+          <linearGradient id="score-grad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" />
+            <stop offset="100%" stopColor="var(--accent-2)" />
+          </linearGradient>
+        </defs>
+        <circle cx="42" cy="42" r={r} fill="none" stroke="var(--border)" strokeWidth="7" />
         <circle
-          className="value"
-          cx="46"
-          cy="46"
+          cx="42"
+          cy="42"
           r={r}
           fill="none"
-          strokeWidth="8"
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - shown / 100)}
+          stroke={stroke}
+          strokeWidth="7"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c - (c * (swept ? score : 0)) / 100}
+          style={{ transition: "stroke-dashoffset .8s cubic-bezier(0.22, 1, 0.36, 1)" }}
         />
       </svg>
-      <div className="score-num">{shown}</div>
+      <div className="score-ring-num">
+        <span className="num">{score}</span>
+        <span className="of">/ 100</span>
+      </div>
     </div>
   );
 }
 
+type Handled = Record<string, "accepted" | "dismissed">;
+
+interface Snapshot {
+  text: string;
+  checkId: string | null;
+  mode: Mode;
+  variant: Variant;
+  handled: Handled;
+}
+
+function isMode(value: string | null): value is Mode {
+  return MODES.some((m) => m.id === value);
+}
+
+function loadChecks(): Check[] {
+  try {
+    const raw = lsGet("grammora-checks");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Check[];
+    if (!Array.isArray(parsed)) return [];
+    // A check left "pending" by a closed tab can never finish — show it
+    // as failed so Try again is offered instead of a spinner forever.
+    return parsed
+      .filter((c) => c && typeof c.id === "string" && typeof c.original === "string")
+      .map((c) =>
+        c.status === "pending"
+          ? {
+              ...c,
+              status: "failed" as const,
+              error: "That check was interrupted. Your text is safe — try again.",
+            }
+          : c,
+      );
+  } catch {
+    return [];
+  }
+}
+
 export default function Home() {
-  const [view, setView] = useState<View>("write");
-  const [theme, setTheme] = useState<Theme>("light");
-  const [variant, setVariant] = useState<Variant>("british");
+  const [tab, setTab] = useState<Tab>("write");
+  const [text, setText] = useState("");
+  // The saved default mode and the mode in use right now are different
+  // things: tapping a mode chip for one check must not rewrite the
+  // default shown in Settings.
   const [defaultMode, setDefaultMode] = useState<Mode>("fix");
   const [mode, setMode] = useState<Mode>("fix");
-  const [text, setText] = useState("");
-  const [checking, setChecking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<CheckResult | null>(null);
-  const [resultOriginal, setResultOriginal] = useState("");
-  const [suggestionStates, setSuggestionStates] = useState<SuggestionState[]>([]);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const modeTouched = useRef(false);
+  const [variant, setVariant] = useState<Variant>("british");
+  const [theme, setTheme] = useState<Theme>("light");
+  const [checks, setChecks] = useState<Check[]>([]);
+  const [activeCheckId, setActiveCheckId] = useState<string | null>(null);
+  const [handled, setHandled] = useState<Handled>({});
   const [search, setSearch] = useState("");
-  const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
-  const [draftSaved, setDraftSaved] = useState(false);
+  const [toast, setToast] = useState("");
+  // Undo restores the whole moment — text, the check that was on
+  // screen, mode and suggestion states — not just the text.
+  const [toastUndo, setToastUndo] = useState<Snapshot | null>(null);
+  const [showDiff, setShowDiff] = useState(true);
+  const [draftSaved, setDraftSaved] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkStartedAt, setCheckStartedAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const toastTimer = useRef<number | undefined>(undefined);
+  const resultsRef = useRef<HTMLElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const modeChipsRef = useRef<HTMLDivElement>(null);
   const hydrated = useRef(false);
+  const scrolledForCheck = useRef<string | null>(null);
 
-  /* Restore saved state once on mount. */
+  /* Restore this visitor's saved state once on mount. */
   useEffect(() => {
-    const savedTheme = load<Theme>(LS.theme, "light");
+    const savedTheme: Theme = lsGet("grammora-theme") === "dark" ? "dark" : "light";
     setTheme(savedTheme);
-    document.documentElement.dataset.theme = savedTheme;
-    setVariant(load<Variant>(LS.variant, "british"));
-    const dm = load<Mode>(LS.defaultMode, "fix");
-    setDefaultMode(dm);
-    setMode(dm);
-    setText(load<string>(LS.draft, ""));
-    setHistory(load<HistoryItem[]>(LS.history, []));
+    setVariant(lsGet("grammora-variant") === "american" ? "american" : "british");
+    const savedDefault = lsGet("grammora-default-mode");
+    if (isMode(savedDefault)) {
+      setDefaultMode(savedDefault);
+      setMode(savedDefault);
+    }
+    setText(lsGet("grammora-text") ?? "");
+    setChecks(loadChecks());
+    setActiveCheckId(lsGet("grammora-active-check"));
+    try {
+      const savedHandled = lsGet("grammora-handled");
+      if (savedHandled) setHandled(JSON.parse(savedHandled) as Handled);
+    } catch {
+      /* start fresh */
+    }
     hydrated.current = true;
   }, []);
 
   useEffect(() => {
-    if (!hydrated.current) return;
-    document.documentElement.dataset.theme = theme;
-    save(LS.theme, theme);
-  }, [theme]);
-
+    if (hydrated.current) setDraftSaved(lsSet("grammora-text", text));
+  }, [text]);
   useEffect(() => {
     if (!hydrated.current) return;
-    const t = setTimeout(() => {
-      save(LS.draft, text);
-      setDraftSaved(text.length > 0);
-    }, 400);
-    return () => clearTimeout(t);
-  }, [text]);
+    if (activeCheckId) lsSet("grammora-active-check", activeCheckId);
+    else lsRemove("grammora-active-check");
+  }, [activeCheckId]);
+  useEffect(() => {
+    if (hydrated.current) lsSet("grammora-checks", JSON.stringify(checks));
+  }, [checks]);
+  useEffect(() => {
+    if (hydrated.current) lsSet("grammora-handled", JSON.stringify(handled));
+  }, [handled]);
 
-  const showToast = useCallback((message: string, undo?: () => void) => {
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    setToast({ message, undo });
-    toastTimer.current = setTimeout(() => setToast(null), 6000);
-  }, []);
+  const activeCheck = checks.find((c) => c.id === activeCheckId) ?? null;
+  const activeStatus = activeCheck?.status;
+
+  // Keep the active mode chip visible in the scrolling row on phones.
+  useEffect(() => {
+    if (tab !== "write") return;
+    const row = modeChipsRef.current;
+    const chip = row?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!row || !chip) return;
+    row.scrollTo({
+      left: chip.offsetLeft - row.clientWidth / 2 + chip.clientWidth / 2,
+      behavior: "smooth",
+    });
+  }, [mode, tab]);
+
+  // When the result lands, bring it into view on this same page.
+  useEffect(() => {
+    if (
+      activeStatus === "complete" &&
+      activeCheckId &&
+      scrolledForCheck.current !== activeCheckId
+    ) {
+      scrolledForCheck.current = activeCheckId;
+      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [activeStatus, activeCheckId]);
+
+  useEffect(() => {
+    if (!checking) return;
+    setNowTick(Date.now());
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [checking]);
 
   const stats = useMemo(() => textStats(text), [text]);
-  const instant = useMemo(() => instantFixes(text), [text]);
-  const overLimit = text.length > CHAR_LIMIT;
-  const nearLimit = text.length > CHAR_LIMIT * 0.9;
+  // The server trims before measuring, so trailing spaces alone can
+  // never push a check over the limit.
+  const overLimit = text.trim().length > MAX_CHARS;
+  const fixes = useMemo(() => instantFixes(text), [text]);
+  const modeHint = MODES.find((m) => m.id === mode)?.hint ?? "";
 
-  const segments = useMemo(
-    () => (result ? diffWords(resultOriginal, result.corrected) : []),
-    [result, resultOriginal],
-  );
-  const changedCount = useMemo(() => wordsChanged(segments), [segments]);
+  const elapsedSecs = checking
+    ? Math.max(0, Math.round((nowTick - (checkStartedAt ?? Date.now())) / 1000))
+    : 0;
+  // Honest stages: based only on elapsed time, never claiming progress
+  // we cannot see.
+  const stage =
+    elapsedSecs < 3
+      ? "Sending your writing…"
+      : elapsedSecs < 20
+        ? "Checking grammar and clarity…"
+        : elapsedSecs < 90
+          ? "Still working — the free service is busy right now."
+          : "Taking longer than usual — still checking, please keep this page open.";
 
-  const applyText = useCallback(
-    (next: string, message: string) => {
-      const before = text;
-      setText(next);
-      showToast(message, () => setText(before));
-    },
-    [text, showToast],
-  );
+  const resultSummary = useMemo(() => {
+    if (activeCheck?.status !== "complete") return null;
+    const changed = changedWords(
+      diffTokens(activeCheck.original, activeCheck.corrected),
+    );
+    const before = textStats(activeCheck.original).words;
+    const after = textStats(activeCheck.corrected).words;
+    return { changed, before, after };
+  }, [activeCheck]);
 
-  const runCheck = useCallback(async () => {
-    if (checking) return;
-    if (!text.trim()) {
-      setError("Write or paste some text first, then tap Check writing.");
-      editorRef.current?.focus();
-      return;
-    }
-    if (overLimit) {
-      setError(
-        `Your text is ${text.length.toLocaleString()} characters. The limit is ${CHAR_LIMIT.toLocaleString()} — trim it a little and try again.`,
-      );
-      editorRef.current?.focus();
-      return;
-    }
-    setChecking(true);
-    setError(null);
-    const original = text;
-    try {
-      const response = await fetch("/api/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: original, mode, variant }),
-      });
-      const data = (await response.json().catch(() => null)) as
-        | (CheckResult & { error?: string })
-        | null;
-      if (!response.ok || !data || data.error) {
-        setError(data?.error ?? "Something went wrong. Please try again.");
-        return;
-      }
-      const checkResult: CheckResult = {
-        score: data.score,
-        tone: data.tone,
-        corrected: data.corrected,
-        suggestions: data.suggestions ?? [],
-      };
-      setResult(checkResult);
-      setResultOriginal(original);
-      setSuggestionStates(checkResult.suggestions.map(() => "pending"));
-      const item: HistoryItem = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        at: Date.now(),
-        mode,
-        original,
-        result: checkResult,
-      };
-      setHistory((prev) => {
-        const next = [item, ...prev].slice(0, 100);
-        save(LS.history, next);
-        return next;
-      });
-      requestAnimationFrame(() => {
-        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    } catch {
-      setError("Could not reach the writing service. Check your connection and try again.");
-    } finally {
-      setChecking(false);
-    }
-  }, [checking, text, mode, variant, overLimit]);
+  const handledCount = activeCheck
+    ? activeCheck.suggestions.filter((_s, i) => handled[`${activeCheck.id}:${i}`])
+        .length
+    : 0;
 
-  const copyText = useCallback(
-    async (value: string, message = "Copied") => {
-      try {
-        await navigator.clipboard.writeText(value);
-        showToast(message);
-      } catch {
-        showToast("Copy failed — select the text and copy it manually.");
-      }
-    },
-    [showToast],
-  );
+  function snapshot(): Snapshot {
+    return { text, checkId: activeCheckId, mode, variant, handled };
+  }
 
-  const shareResult = useCallback(async () => {
-    if (!result) return;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: "Grammora", text: result.corrected });
-        return;
-      } catch {
-        /* user closed the share sheet, or share is unavailable */
-        return;
-      }
-    }
-    await copyText(result.corrected, "Copied — share it anywhere");
-  }, [result, copyText]);
+  function showToast(message: string, undo?: Snapshot) {
+    setToast(message);
+    setToastUndo(undo ?? null);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(
+      () => {
+        setToast("");
+        setToastUndo(null);
+      },
+      undo ? 6000 : 3200,
+    );
+  }
 
-  const downloadResult = useCallback(() => {
-    if (!result) return;
-    const blob = new Blob([result.corrected], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
+  /** Replace the editor text, keeping one tap back via the toast. */
+  function replaceTextWithUndo(next: string, message: string) {
+    const before = snapshot();
+    setText(next);
+    showToast(message, before);
+  }
+
+  function clearEditor() {
+    if (!text && activeCheckId === null) return;
+    const before = snapshot();
+    setText("");
+    setActiveCheckId(null);
+    showToast("Cleared.", before);
+  }
+
+  function downloadText(value: string) {
+    const url = URL.createObjectURL(
+      new Blob([value], { type: "text/plain;charset=utf-8" }),
+    );
     const a = document.createElement("a");
     a.href = url;
     a.download = "grammora-clean-version.txt";
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
-    showToast("Downloaded");
-  }, [result, showToast]);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("Downloaded as a text file.");
+  }
 
-  const acceptSuggestion = (index: number) => {
-    if (!result) return;
-    const suggestion = result.suggestions[index];
-    if (!text.includes(suggestion.original)) {
-      showToast("That part of the text has changed already.");
-      setSuggestionStates((prev) =>
-        prev.map((s, i) => (i === index ? "dismissed" : s)),
+  async function shareText(value: string) {
+    if (navigator.share) {
+      try {
+        await navigator.share({ text: value });
+        return;
+      } catch (e) {
+        // Closing the share sheet is not an error; anything else
+        // falls back to copying so the text is never just lost.
+        if (e instanceof DOMException && e.name === "AbortError") return;
+      }
+    }
+    await copyText(value, "Sharing isn't available here — copied instead, ready to paste.");
+  }
+
+  async function copyText(
+    value: string,
+    message = "Copied — ready to paste anywhere.",
+  ) {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast(message);
+      return;
+    } catch {
+      /* fall through to the older copy path */
+    }
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    ta.remove();
+    showToast(
+      copied ? message : "Copy didn't work here — long-press the text to copy it.",
+    );
+  }
+
+  async function pasteFromClipboard() {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip.trim()) {
+        showToast("Your clipboard is empty — copy some text first.");
+        return;
+      }
+      const before = snapshot();
+      setText(clip.slice(0, MAX_CHARS));
+      showToast(
+        clip.length > MAX_CHARS
+          ? `Pasted the first ${MAX_CHARS.toLocaleString()} characters — that's one full check.`
+          : "Pasted from your clipboard.",
+        before,
+      );
+    } catch {
+      showToast("Tap and hold in the box, then choose Paste.");
+      editorRef.current?.focus();
+    }
+  }
+
+  function loadExample(exampleMode: Mode) {
+    const before = snapshot();
+    modeTouched.current = true;
+    setMode(exampleMode);
+    setText(EXAMPLES[exampleMode]);
+    showToast("Example loaded — tap Check writing.", before);
+  }
+
+  function changeTheme(next: Theme) {
+    setTheme(next);
+    lsSet("grammora-theme", next);
+  }
+  function changeMode(next: Mode) {
+    modeTouched.current = true;
+    setMode(next);
+  }
+  function changeDefaultMode(next: Mode) {
+    modeTouched.current = true;
+    setDefaultMode(next);
+    setMode(next);
+    lsSet("grammora-default-mode", next);
+  }
+  function changeVariant(next: Variant) {
+    setVariant(next);
+    lsSet("grammora-variant", next);
+  }
+
+  function upsertCheck(check: Check) {
+    setChecks((prev) => {
+      const rest = prev.filter((c) => c.id !== check.id);
+      return [check, ...rest].slice(0, 100);
+    });
+  }
+
+  /** Run one check through the server route and record the outcome on
+   *  the same check entry, so the result (or failure) replaces the
+   *  checking card on this page. */
+  async function runCheck(check: Check) {
+    setChecking(true);
+    setCheckStartedAt(Date.now());
+    scrolledForCheck.current = null;
+    const pending: Check = {
+      ...check,
+      status: "pending",
+      error: "",
+      updated_at: new Date().toISOString(),
+    };
+    upsertCheck(pending);
+    setActiveCheckId(check.id);
+    window.setTimeout(
+      () => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      150,
+    );
+    try {
+      const response = await fetch("/api/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: check.original,
+          mode: check.mode,
+          variant: check.variant,
+        }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (CheckResult & { error?: string })
+        | null;
+      if (!response.ok || !data || data.error) {
+        upsertCheck({
+          ...pending,
+          status: "failed",
+          error:
+            data?.error ??
+            "Something went wrong. Your text is safe — please try again.",
+          updated_at: new Date().toISOString(),
+        });
+        return;
+      }
+      upsertCheck({
+        ...pending,
+        status: "complete",
+        corrected: data.corrected,
+        score: data.score,
+        tone: data.tone,
+        suggestions: data.suggestions ?? [],
+        error: "",
+        updated_at: new Date().toISOString(),
+      });
+    } catch {
+      upsertCheck({
+        ...pending,
+        status: "failed",
+        error:
+          "Could not reach the writing service. Check your connection and try again.",
+        updated_at: new Date().toISOString(),
+      });
+    } finally {
+      setChecking(false);
+      setCheckStartedAt(null);
+    }
+  }
+
+  function requestCheck() {
+    if (checking) return;
+    if (!text.trim()) {
+      showToast("Write or paste some text first — or try an example.");
+      editorRef.current?.focus();
+      return;
+    }
+    if (overLimit) {
+      showToast(
+        `That's over ${MAX_CHARS.toLocaleString()} characters — trim it, or check it in two parts.`,
+      );
+      editorRef.current?.focus();
+      return;
+    }
+    const original = text.trim();
+    // Same text, mode and variant as a finished check: show the saved
+    // result instantly instead of spending another check.
+    const cached = checks.find(
+      (c) =>
+        c.status === "complete" &&
+        c.original === original &&
+        c.mode === mode &&
+        c.variant === variant,
+    );
+    if (cached) {
+      scrolledForCheck.current = null;
+      setActiveCheckId(cached.id);
+      showToast("Same text as before — showing your saved result instantly.");
+      window.setTimeout(
+        () => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        150,
       );
       return;
     }
-    applyText(
-      text.replace(suggestion.original, suggestion.fixed),
-      "Suggestion applied",
-    );
-    setSuggestionStates((prev) =>
-      prev.map((s, i) => (i === index ? "accepted" : s)),
-    );
-  };
+    const now = new Date().toISOString();
+    void runCheck({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      created_at: now,
+      updated_at: now,
+      status: "pending",
+      mode,
+      variant,
+      original,
+      corrected: "",
+      score: null,
+      tone: "",
+      suggestions: [],
+      error: "",
+    });
+  }
 
-  const openHistoryItem = (item: HistoryItem) => {
-    const before = text;
-    setText(item.original);
-    setMode(item.mode);
-    setResult(item.result);
-    setResultOriginal(item.original);
-    setSuggestionStates(item.result.suggestions.map(() => "pending"));
-    setError(null);
-    setView("write");
-    if (before && before !== item.original) {
-      showToast("Opened from history", () => setText(before));
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const deleteHistoryItem = (id: string) => {
-    if (!window.confirm("Delete this check from history?")) return;
-    setHistory((prev) => {
-      const next = prev.filter((h) => h.id !== id);
-      save(LS.history, next);
+  function retryCheck(check: Check) {
+    if (checking) return;
+    // A re-check can return different suggestions — old Applied /
+    // Dismissed labels must not carry over onto them.
+    setHandled((h) => {
+      const next = { ...h };
+      for (const key of Object.keys(next)) {
+        if (key.startsWith(`${check.id}:`)) delete next[key];
+      }
       return next;
     });
-  };
+    void runCheck(check);
+  }
 
-  const filteredHistory = history.filter((h) => {
+  function deleteCheck(check: Check) {
+    setChecks((prev) => prev.filter((c) => c.id !== check.id));
+    if (activeCheckId === check.id) setActiveCheckId(null);
+    showToast("Deleted from history.");
+  }
+
+  function acceptSuggestion(check: Check, index: number, s: Suggestion) {
+    const key = `${check.id}:${index}`;
+    let next = "";
+    const at = text.indexOf(s.original);
+    if (at >= 0) {
+      next = text.slice(0, at) + s.suggested + text.slice(at + s.original.length);
+    } else {
+      const lowerAt = text.toLowerCase().indexOf(s.original.toLowerCase());
+      if (lowerAt >= 0) {
+        // Keep the sentence's capital when only the case differed.
+        const matched = text.slice(lowerAt, lowerAt + s.original.length);
+        const replacement =
+          /^[A-Z]/.test(matched) && /^[a-z]/.test(s.suggested)
+            ? s.suggested.charAt(0).toUpperCase() + s.suggested.slice(1)
+            : s.suggested;
+        next =
+          text.slice(0, lowerAt) +
+          replacement +
+          text.slice(lowerAt + s.original.length);
+      }
+    }
+    if (!next) {
+      showToast("That phrase is no longer in your text — it may already be changed.");
+      return;
+    }
+    const before = snapshot();
+    setText(next);
+    setHandled((h) => ({ ...h, [key]: "accepted" }));
+    showToast("Fix applied to your text.", before);
+  }
+
+  function openCheck(check: Check) {
+    const before = snapshot();
+    const replacingDraft = text.trim() !== "" && text !== check.original;
+    modeTouched.current = true;
+    setText(check.original);
+    setMode(check.mode);
+    setVariant(check.variant);
+    setActiveCheckId(check.id);
+    setTab("write");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (replacingDraft)
+      showToast("Opened from History — your draft was replaced.", before);
+  }
+
+  const filteredHistory = checks.filter((c) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
+    const modeLabel = MODES.find((m) => m.id === c.mode)?.label ?? "";
     return (
-      h.original.toLowerCase().includes(q) ||
-      h.result.corrected.toLowerCase().includes(q) ||
-      h.mode.includes(q) ||
-      h.result.tone.toLowerCase().includes(q)
+      c.original.toLowerCase().includes(q) ||
+      c.corrected.toLowerCase().includes(q) ||
+      modeLabel.toLowerCase().includes(q) ||
+      c.tone.toLowerCase().includes(q)
     );
   });
 
-  const handledCount = suggestionStates.filter((s) => s !== "pending").length;
-  const activeMode = MODES.find((m) => m.id === mode) ?? MODES[0];
-
   return (
-    <>
-      <header className="header">
+    <div data-theme={theme} className="theme-fade app-shell">
+      {/* Header */}
+      <header className="glass header">
         <div className="header-inner">
-          <button className="logo" onClick={() => setView("write")} aria-label="Grammora home">
-            <span className="logo-mark">G</span>
-            Grammora
-          </button>
-          <div className="header-spacer" />
+          <div className="brand">
+            <span className="logo-mark">
+              <Icon d={I.pen} size={19} />
+            </span>
+            <div className="brand-text">
+              <p className="font-serif-d brand-name">Grammora</p>
+              <p className="brand-tag">Write clearly, every time</p>
+            </div>
+          </div>
           <button
-            className={`icon-btn ${view === "history" ? "active" : ""}`}
-            onClick={() => setView(view === "history" ? "write" : "history")}
-            aria-label="History"
-            title="History"
+            type="button"
+            className="btn-ghost theme-pill"
+            aria-label={
+              theme === "light" ? "Switch to dark theme" : "Switch to light theme"
+            }
+            onClick={() => changeTheme(theme === "light" ? "dark" : "light")}
           >
-            ◷
-          </button>
-          <button
-            className={`icon-btn ${view === "settings" ? "active" : ""}`}
-            onClick={() => setView(view === "settings" ? "write" : "settings")}
-            aria-label="Settings"
-            title="Settings"
-          >
-            ⚙
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-            aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            title={theme === "light" ? "Dark theme" : "Light theme"}
-          >
-            {theme === "light" ? "☾" : "☀"}
+            <Icon d={theme === "light" ? I.moon : I.sun} size={17} />
+            {theme === "light" ? "Dark" : "Light"}
           </button>
         </div>
       </header>
 
-      <main className="shell">
-        {view === "write" && (
-          <>
-            <section className="hero">
-              <h1>
-                Write well, <em>effortlessly.</em>
-              </h1>
-              <p>
-                Paste your writing and Grammora checks grammar, spelling and
-                clarity in seconds — or rewrites it formal, friendly, concise,
-                academic, simple, or from Bangla into polished English.
-              </p>
-            </section>
-
-            <nav className="mode-row" aria-label="Writing mode">
-              {MODES.map((m) => (
-                <button
-                  key={m.id}
-                  className={`chip ${mode === m.id ? "active" : ""}`}
-                  onClick={() => setMode(m.id)}
-                  aria-pressed={mode === m.id}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </nav>
-            <div className="mode-hint">{activeMode.hint}</div>
-
-            <section className="card editor-card">
-              <textarea
-                ref={editorRef}
-                className="editor"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void runCheck();
-                  }
-                }}
-                placeholder={
-                  mode === "bangla"
-                    ? "Bangla ba Banglish lekha ekhane paste koro…"
-                    : "Paste or type your writing here…"
-                }
-                aria-label="Your writing"
-              />
-              {(nearLimit || overLimit) && (
-                <>
-                  <div className={`char-bar ${overLimit ? "warn" : ""}`}>
-                    <div
-                      style={{
-                        width: `${Math.min(100, (text.length / CHAR_LIMIT) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <div className="char-note">
-                    {overLimit
-                      ? `${text.length.toLocaleString()} / ${CHAR_LIMIT.toLocaleString()} characters — over the limit.`
-                      : `${text.length.toLocaleString()} / ${CHAR_LIMIT.toLocaleString()} characters.`}
-                  </div>
-                </>
-              )}
-              <div className="editor-meta">
-                <span>{stats.words} {stats.words === 1 ? "word" : "words"}</span>
-                <span>{stats.characters.toLocaleString()} characters</span>
-                <span>{stats.sentences} {stats.sentences === 1 ? "sentence" : "sentences"}</span>
-                {stats.words > 0 && <span>{formatReadingTime(stats.readingSeconds)}</span>}
-                {stats.readability && <span>{stats.readability}</span>}
-                {draftSaved && text && <span>Draft saved</span>}
-                <span style={{ flex: 1 }} />
-                {text && (
-                  <>
-                    <button
-                      className="btn btn-ghost btn-small"
-                      onClick={() => void copyText(text, "Your text copied")}
-                    >
-                      Copy
-                    </button>
-                    <button
-                      className="btn btn-ghost btn-small"
-                      onClick={() => applyText("", "Cleared")}
-                    >
-                      Clear
-                    </button>
-                  </>
-                )}
-              </div>
-            </section>
-
-            {instant.fixes.length > 0 && instant.fixed !== text && (
-              <div className="instant">
-                <strong>Instant fixes</strong>
-                {instant.fixes.map((fix) => (
-                  <span key={fix.label} className="fix-tag">
-                    {fix.label}
-                    {fix.count > 1 ? ` ×${fix.count}` : ""}
-                  </span>
+      <main className="main">
+        {tab === "write" && (
+          <div className="write-grid">
+            {/* Editor column */}
+            <section aria-label="Your writing" className="editor-col">
+              <div
+                ref={modeChipsRef}
+                className="no-scrollbar mode-row"
+                role="group"
+                aria-label="What should Grammora do?"
+              >
+                {MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="chip"
+                    data-active={mode === m.id}
+                    aria-pressed={mode === m.id}
+                    onClick={() => changeMode(m.id)}
+                  >
+                    {m.label}
+                  </button>
                 ))}
-                <span style={{ flex: 1 }} />
-                <button
-                  className="btn btn-small"
-                  onClick={() => applyText(instant.fixed, "Instant fixes applied")}
-                >
-                  Fix all
-                </button>
               </div>
-            )}
+              <p className="mode-hint">
+                {modeHint} ·{" "}
+                {variant === "british" ? "British English" : "American English"}
+              </p>
 
-            {checking && (
-              <div className="card checking" role="status">
-                <div className="spinner" />
-                <div>
-                  Checking your writing… usually just a few seconds.
+              <div className="card editor-card">
+                <label htmlFor="editor" className="sr-only">
+                  Your text
+                </label>
+                <textarea
+                  ref={editorRef}
+                  id="editor"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      requestCheck();
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData("text");
+                    if (text.length + pasted.length > MAX_CHARS) {
+                      showToast(
+                        `One check fits ${MAX_CHARS.toLocaleString()} characters — anything past that was left out.`,
+                      );
+                    }
+                  }}
+                  placeholder={
+                    mode === "bangla"
+                      ? "এখানে বাংলায় লিখুন, অথবা Banglish e likhun… Grammora will turn it into polished English."
+                      : "Type or paste your writing here… a message, an essay, an application — anything."
+                  }
+                  rows={8}
+                  className="font-serif-d editor"
+                />
+                <div className="editor-meta">
+                  <span>
+                    {stats.words} word{stats.words === 1 ? "" : "s"}
+                  </span>
+                  <span
+                    style={
+                      overLimit
+                        ? { color: "var(--danger)", fontWeight: 600 }
+                        : undefined
+                    }
+                  >
+                    {stats.chars.toLocaleString()} / {MAX_CHARS.toLocaleString()}{" "}
+                    characters
+                  </span>
+                  <span>
+                    {stats.sentences} sentence{stats.sentences === 1 ? "" : "s"}
+                  </span>
+                  {stats.words > 0 && (
+                    <span>
+                      {stats.readSecs < 60
+                        ? `${stats.readSecs} sec`
+                        : `${Math.round(stats.readSecs / 60)} min`}{" "}
+                      read
+                    </span>
+                  )}
+                  {stats.readability !== null && stats.grade !== null && (
+                    <span>
+                      {readabilityLabel(stats.readability)} — about grade{" "}
+                      {stats.grade} level
+                    </span>
+                  )}
+                  {text && draftSaved && (
+                    <span className="draft-saved">
+                      <Icon d={I.check} size={13} /> Draft saved
+                    </span>
+                  )}
                 </div>
-              </div>
-            )}
-
-            {error && !checking && (
-              <div className="notice" role="alert">
-                <span style={{ flex: 1 }}>{error}</span>
-                <button className="btn btn-small" onClick={() => void runCheck()}>
-                  Try again
-                </button>
-              </div>
-            )}
-
-            {result && !checking && (
-              <div ref={resultsRef}>
-                <section className="card results" aria-label="Check result">
-                  <div className="result-head">
-                    <ScoreRing score={result.score} />
-                    <div className="result-summary">
-                      <h2>
-                        {result.score >= 85
-                          ? "Great writing"
-                          : result.score >= 65
-                            ? "Good, with a few fixes"
-                            : result.score >= 40
-                              ? "Needs some work"
-                              : "Let's clean this up"}
-                      </h2>
-                      <p>
-                        {changedCount === 0
-                          ? "No changes needed — your text is already clean."
-                          : `${changedCount} ${changedCount === 1 ? "word" : "words"} changed in the clean version below.`}
-                      </p>
-                      <div className="tone-meter">
-                        <div className="tone-labels">
-                          <span>Formal</span>
-                          <span>Casual</span>
-                        </div>
-                        <div className="tone-track">
-                          <div
-                            className="tone-dot"
-                            style={{ left: `${tonePosition(result.tone)}%` }}
-                          />
-                        </div>
-                        <div className="tone-name">
-                          Tone: <strong>{result.tone}</strong>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="corrected-box">
-                    <h3>Clean version</h3>
-                    <div className="corrected-text">
-                      {segments.map((seg, i) =>
-                        seg.type === "same" ? (
-                          <span key={i}>{seg.text}</span>
-                        ) : (
-                          <span key={i} className={seg.type}>
-                            {seg.text}
-                          </span>
-                        ),
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="result-actions">
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => applyText(result.corrected, "Clean version applied")}
+                {stats.chars > 0 && (
+                  <div className="char-progress">
+                    <div
+                      className="bar-track"
+                      role="progressbar"
+                      aria-label="Characters used"
+                      aria-valuemin={0}
+                      aria-valuenow={Math.min(stats.chars, MAX_CHARS)}
+                      aria-valuemax={MAX_CHARS}
                     >
-                      Use clean version
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void copyText(result.corrected, "Clean version copied")}
-                    >
-                      Copy
-                    </button>
-                    <button className="btn" onClick={() => void shareResult()}>
-                      Share
-                    </button>
-                    <button className="btn" onClick={downloadResult}>
-                      Download .txt
-                    </button>
-                  </div>
-                </section>
-
-                {result.suggestions.length > 0 && (
-                  <section className="card suggestions" aria-label="Suggestions">
-                    <h3>
-                      Suggestions · {handledCount} of {result.suggestions.length} handled
-                    </h3>
-                    {result.suggestions.map((suggestion, i) => (
                       <div
-                        key={i}
-                        className={`suggestion ${suggestionStates[i] !== "pending" ? "handled" : ""}`}
-                      >
-                        <div className="change">
-                          <span className="from">{suggestion.original}</span>
-                          {" → "}
-                          <span className="to">{suggestion.fixed}</span>
-                        </div>
-                        {suggestion.why && <div className="why">{suggestion.why}</div>}
-                        <div className="row">
-                          {suggestionStates[i] === "pending" ? (
-                            <>
-                              <button
-                                className="btn btn-small btn-primary"
-                                onClick={() => acceptSuggestion(i)}
-                              >
-                                Accept
-                              </button>
-                              <button
-                                className="btn btn-small"
-                                onClick={() =>
-                                  setSuggestionStates((prev) =>
-                                    prev.map((s, j) => (j === i ? "dismissed" : s)),
-                                  )
-                                }
-                              >
-                                Dismiss
-                              </button>
-                            </>
-                          ) : (
-                            <span className="state">
-                              {suggestionStates[i] === "accepted" ? "✓ Applied" : "Dismissed"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                    {handledCount < result.suggestions.length && (
-                      <div style={{ marginTop: 14 }}>
-                        <button
-                          className="btn"
-                          onClick={() => {
-                            applyText(result.corrected, "All suggestions applied");
-                            setSuggestionStates(
-                              result.suggestions.map(() => "accepted"),
-                            );
-                          }}
-                        >
-                          Accept all
-                        </button>
-                      </div>
+                        className="bar-fill"
+                        style={{
+                          width: `${Math.min(100, (stats.chars / MAX_CHARS) * 100)}%`,
+                          background: overLimit
+                            ? "var(--danger)"
+                            : stats.chars > MAX_CHARS * 0.85
+                              ? "var(--warn)"
+                              : "var(--accent)",
+                        }}
+                      />
+                    </div>
+                    {!overLimit && stats.chars > MAX_CHARS * 0.85 && (
+                      <p className="nearly-full">
+                        Nearly full — {(MAX_CHARS - stats.chars).toLocaleString()}{" "}
+                        characters left in this check.
+                      </p>
                     )}
-                  </section>
+                  </div>
                 )}
               </div>
-            )}
+              <p className="ctrl-tip">
+                Tip: press Ctrl + Enter to check without reaching for the button.
+              </p>
 
-            {!text && !result && (
-              <section className="examples">
-                <h3>Try an example</h3>
-                <div className="example-grid">
-                  {MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      className="example-card"
-                      onClick={() => {
-                        setMode(m.id);
-                        setText(m.example);
-                        editorRef.current?.focus();
-                      }}
-                    >
-                      <span className="ex-mode">{m.label}</span>
-                      {m.example}
-                    </button>
-                  ))}
+              {overLimit && (
+                <div className="over-limit" role="alert">
+                  <p>
+                    That&apos;s a bit long for one check — please keep it under{" "}
+                    {MAX_CHARS.toLocaleString()} characters, or check the rest in a
+                    second go.
+                  </p>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() =>
+                      replaceTextWithUndo(
+                        text.trim().slice(0, MAX_CHARS),
+                        `Trimmed to ${MAX_CHARS.toLocaleString()} characters.`,
+                      )
+                    }
+                  >
+                    Trim to {MAX_CHARS.toLocaleString()}
+                  </button>
                 </div>
-              </section>
-            )}
+              )}
 
-            <footer className="footer">
-              Grammora is free to use. Checks are limited per hour so the free
-              service stays available for everyone. Your text is processed to
-              produce the result and is not stored on the server; history and
-              drafts stay in your browser.
-            </footer>
-          </>
+              <div className="editor-actions">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={pasteFromClipboard}
+                >
+                  <Icon d={I.paste} size={16} /> Paste
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => loadExample(mode)}
+                >
+                  <Icon d={I.spark} size={16} /> Try an example
+                </button>
+                {(text || activeCheckId !== null) && (
+                  <button type="button" className="btn-ghost" onClick={clearEditor}>
+                    <Icon d={I.x} size={16} /> Clear
+                  </button>
+                )}
+              </div>
+
+              {fixes.length > 0 && (
+                <div className="card rise instant-card" aria-label="Instant fixes">
+                  <div className="instant-head">
+                    <h3 className="font-serif-d">Instant fixes</h3>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() =>
+                        replaceTextWithUndo(
+                          fixes.reduce((t, f) => f.apply(t), text),
+                          "Instant fixes applied.",
+                        )
+                      }
+                    >
+                      Fix all
+                    </button>
+                  </div>
+                  <p className="instant-sub">
+                    Spotted on your phone — no waiting for the full check.
+                  </p>
+                  <ul className="instant-list">
+                    {fixes.map((f) => (
+                      <li key={f.id}>
+                        <span>
+                          {f.label}
+                          {f.count > 1 && (
+                            <span className="instant-count"> × {f.count}</span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          aria-label={`Fix: ${f.label}`}
+                          onClick={() =>
+                            replaceTextWithUndo(f.apply(text), `${f.label} fixed.`)
+                          }
+                        >
+                          Fix
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+
+            {/* Results column */}
+            <section
+              aria-label="Check results"
+              ref={resultsRef}
+              className="results-col"
+            >
+              {!activeCheck && !checking && (
+                <div className="card rise state-card empty-card">
+                  <span className="logo-mark empty-logo">
+                    <Icon d={I.pen} size={26} />
+                  </span>
+                  <h2 className="font-serif-d state-title">
+                    Your clean version will appear here
+                  </h2>
+                  <p className="state-sub">
+                    Write or paste something, choose what you need, then tap Check
+                    writing — usually just a few seconds.
+                  </p>
+                  <ul className="empty-points">
+                    {[
+                      "A score out of 100, with the tone of your writing",
+                      "Every change highlighted, each fix explained simply",
+                      "Accept fixes one by one, or take the whole clean version",
+                    ].map((line) => (
+                      <li key={line}>
+                        <span className="point-check">
+                          <Icon d={I.check} size={12} />
+                        </span>
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="empty-examples-label">
+                    No text handy? Try an example:
+                  </p>
+                  <div className="empty-examples">
+                    {MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className="chip"
+                        aria-label={`Load a ${m.label} example`}
+                        onClick={() => {
+                          loadExample(m.id);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {checking && (
+                <div
+                  className="card rise state-card checking-card"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className="thinking-dots" aria-hidden="true">
+                    {[0, 1, 2].map((n) => (
+                      <span key={n} className="thinking-dot" />
+                    ))}
+                  </div>
+                  <h2 className="font-serif-d checking-title">{stage}</h2>
+                  <p className="state-sub">
+                    {elapsedSecs}s so far — usually just a few seconds. Your result
+                    will appear on this page as soon as it lands.
+                  </p>
+                  {activeCheck && text.trim() !== activeCheck.original && (
+                    <p className="state-sub edited-note">
+                      You&apos;ve edited the text — this result is for the earlier
+                      version.
+                    </p>
+                  )}
+                  <div className="skeleton" aria-hidden="true">
+                    <div className="skeleton-line w-full" />
+                    <div className="skeleton-line w-11-12" />
+                    <div className="skeleton-line w-4-5" />
+                    <div className="skeleton-line w-3-5" />
+                  </div>
+                </div>
+              )}
+
+              {!checking && activeCheck?.status === "failed" && (
+                <div className="card rise state-card failed-card" role="alert">
+                  <h2 className="font-serif-d failed-title">
+                    That check didn&apos;t finish
+                  </h2>
+                  <p className="state-sub">
+                    {activeCheck.error || "Something went wrong. Your text is safe."}
+                  </p>
+                  <p className="state-sub">
+                    If the result still arrives late, it will replace this card
+                    automatically.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={checking}
+                    onClick={() => retryCheck(activeCheck)}
+                  >
+                    <Icon d={I.redo} size={16} /> Try again
+                  </button>
+                </div>
+              )}
+
+              {!checking && activeCheck?.status === "complete" && (
+                <div className="result-stack">
+                  <div className="card rise score-card">
+                    {activeCheck.score !== null && (
+                      <ScoreRing score={activeCheck.score} />
+                    )}
+                    <div className="score-main">
+                      <h2 className="font-serif-d score-label">
+                        {activeCheck.score !== null
+                          ? scoreLabel(activeCheck.score)
+                          : "Your clean version is ready"}
+                      </h2>
+                      <div className="score-meta">
+                        {activeCheck.tone && (
+                          <span className="tone-pill">
+                            Tone: {activeCheck.tone}
+                          </span>
+                        )}
+                        <span>
+                          {MODES.find((m) => m.id === activeCheck.mode)?.label} ·{" "}
+                          {activeCheck.suggestions.length === 0
+                            ? "No changes needed"
+                            : `${activeCheck.suggestions.length} suggestion${activeCheck.suggestions.length === 1 ? "" : "s"}`}
+                        </span>
+                      </div>
+                      {resultSummary && (
+                        <p className="result-summary">
+                          {resultSummary.changed === 0
+                            ? "Your text was already clean — nothing changed."
+                            : `${resultSummary.changed} word${resultSummary.changed === 1 ? "" : "s"} changed · ${resultSummary.before} → ${resultSummary.after} words`}
+                        </p>
+                      )}
+                      {activeCheck.tone &&
+                        tonePosition(activeCheck.tone) !== null && (
+                          <div
+                            className="tone-meter"
+                            role="img"
+                            aria-label={`Tone ${activeCheck.tone}, on a scale from formal to casual`}
+                          >
+                            <div className="tone-segments" aria-hidden="true">
+                              {[0, 1, 2, 3, 4].map((n) => (
+                                <span
+                                  key={n}
+                                  className={
+                                    n === tonePosition(activeCheck.tone)
+                                      ? "on"
+                                      : undefined
+                                  }
+                                />
+                              ))}
+                            </div>
+                            <div className="tone-ends" aria-hidden="true">
+                              <span>Formal</span>
+                              <span>Casual</span>
+                            </div>
+                          </div>
+                        )}
+                    </div>
+                  </div>
+
+                  <div className="card rise rise-1 clean-card">
+                    <div className="clean-head">
+                      <h3 className="font-serif-d">Clean version</h3>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        aria-pressed={showDiff}
+                        onClick={() => setShowDiff((v) => !v)}
+                      >
+                        {showDiff ? "Hide changes" : "Show changes"}
+                      </button>
+                    </div>
+                    <p className="font-serif-d clean-text">
+                      {showDiff
+                        ? diffTokens(activeCheck.original, activeCheck.corrected).map(
+                            (tok, idx) =>
+                              tok.kind === "same" ? (
+                                <span key={idx}>{tok.text}</span>
+                              ) : tok.kind === "add" ? (
+                                <span key={idx} className="diff-add">
+                                  {tok.text}
+                                </span>
+                              ) : (
+                                <span key={idx} className="diff-del">
+                                  {tok.text}
+                                </span>
+                              ),
+                          )
+                        : activeCheck.corrected}
+                    </p>
+                    <div className="clean-actions">
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => copyText(activeCheck.corrected)}
+                      >
+                        <Icon d={I.copy} size={16} /> Copy clean version
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => {
+                          replaceTextWithUndo(
+                            activeCheck.corrected,
+                            "Clean version is now in the editor.",
+                          );
+                          setHandled((h) => {
+                            const next = { ...h };
+                            activeCheck.suggestions.forEach((_s, i) => {
+                              next[`${activeCheck.id}:${i}`] = "accepted";
+                            });
+                            return next;
+                          });
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      >
+                        <Icon d={I.check} size={16} /> Accept all
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        aria-label="Share clean version"
+                        onClick={() => shareText(activeCheck.corrected)}
+                      >
+                        <Icon d={I.share} size={16} /> Share
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        aria-label="Download clean version as a text file"
+                        onClick={() => downloadText(activeCheck.corrected)}
+                      >
+                        <Icon d={I.download} size={16} /> Download
+                      </button>
+                    </div>
+                  </div>
+
+                  {activeCheck.suggestions.length > 0 && (
+                    <div className="rise rise-2">
+                      <div className="suggestions-head">
+                        <h3 className="font-serif-d">Suggestions</h3>
+                        <span className="suggestions-count">
+                          {handledCount} of {activeCheck.suggestions.length}{" "}
+                          handled
+                        </span>
+                      </div>
+                      <div
+                        className="bar-track suggestions-progress"
+                        role="progressbar"
+                        aria-label="Suggestions handled"
+                        aria-valuemin={0}
+                        aria-valuenow={handledCount}
+                        aria-valuemax={activeCheck.suggestions.length}
+                      >
+                        <div
+                          className="bar-fill"
+                          style={{
+                            width: `${(handledCount / activeCheck.suggestions.length) * 100}%`,
+                            background: "var(--accent)",
+                          }}
+                        />
+                      </div>
+                      <ul className="suggestion-list">
+                        {activeCheck.suggestions.map((s, idx) => {
+                          const key = `${activeCheck.id}:${idx}`;
+                          const status = handled[key];
+                          const style = TYPE_STYLE[s.type] ?? TYPE_STYLE.grammar;
+                          return (
+                            <li
+                              key={key}
+                              className={`card suggestion-card${status ? " handled" : ""}`}
+                            >
+                              <span
+                                className="type-pill"
+                                style={{ background: style.bg, color: style.color }}
+                              >
+                                {style.label}
+                              </span>
+                              <p className="suggestion-change">
+                                <span className="from">{s.original}</span>
+                                <span aria-hidden="true" className="arrow">
+                                  {" "}
+                                  →{" "}
+                                </span>
+                                <span className="to">{s.suggested}</span>
+                              </p>
+                              {s.explanation.trim() && (
+                                <p className="suggestion-why">{s.explanation}</p>
+                              )}
+                              {status ? (
+                                <p className="suggestion-status">
+                                  <Icon
+                                    d={status === "accepted" ? I.check : I.x}
+                                    size={15}
+                                  />
+                                  {status === "accepted" ? "Applied" : "Dismissed"}
+                                </p>
+                              ) : (
+                                <div className="suggestion-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-primary"
+                                    aria-label={`Accept fix: ${s.original} to ${s.suggested}`}
+                                    onClick={() =>
+                                      acceptSuggestion(activeCheck, idx, s)
+                                    }
+                                  >
+                                    Accept
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-ghost"
+                                    aria-label={`Dismiss suggestion: ${s.original}`}
+                                    onClick={() => {
+                                      const before = snapshot();
+                                      setHandled((h) => ({
+                                        ...h,
+                                        [key]: "dismissed",
+                                      }));
+                                      showToast("Suggestion dismissed.", before);
+                                    }}
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
         )}
 
-        {view === "history" && (
-          <>
-            <h1 className="page-title">History</h1>
+        {tab === "history" && (
+          <section aria-label="History" className="page-col">
+            <h2 className="font-serif-d page-title">History</h2>
             <p className="page-sub">
-              Your past checks, saved in this browser only.
+              Your past checks, saved so you can reopen them any time.
             </p>
-            <input
-              className="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search your checks…"
-              aria-label="Search history"
-            />
+            <div className="card search-card">
+              <Icon d={I.search} size={18} />
+              <label htmlFor="history-search" className="sr-only">
+                Search history
+              </label>
+              <input
+                id="history-search"
+                type="search"
+                autoComplete="off"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search your past checks…"
+                className="search-input"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  className="search-clear"
+                  onClick={() => setSearch("")}
+                >
+                  <Icon d={I.x} size={16} />
+                </button>
+              )}
+            </div>
             {filteredHistory.length === 0 ? (
-              <div className="empty">
-                {history.length === 0
-                  ? "No checks yet. Your results will appear here."
-                  : "Nothing matches your search."}
+              <div className="card history-empty">
+                <h3 className="font-serif-d">
+                  {checks.length === 0 ? "Nothing here yet" : "No matches"}
+                </h3>
+                <p>
+                  {checks.length === 0
+                    ? "Check some writing and it will be saved here."
+                    : "Try a different word from your text."}
+                </p>
+                {checks.length > 0 && search && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setSearch("")}
+                  >
+                    Clear search
+                  </button>
+                )}
               </div>
             ) : (
-              filteredHistory.map((item) => (
-                <article key={item.id} className="card history-item">
-                  <div className="score-badge">{item.result.score}</div>
-                  <div className="history-main">
-                    <div className="history-text">{item.original}</div>
-                    <div className="history-meta">
-                      {MODES.find((m) => m.id === item.mode)?.label ?? item.mode}
-                      {" · "}
-                      {new Date(item.at).toLocaleString()}
-                      {" · tone: "}
-                      {item.result.tone}
+              <ul className="history-list">
+                {filteredHistory.map((c) => (
+                  <li key={c.id} className="card history-item">
+                    <div className="history-top">
+                      <button
+                        type="button"
+                        className="history-open"
+                        onClick={() => openCheck(c)}
+                        aria-label={`Open check from ${new Date(c.created_at).toLocaleDateString()}`}
+                      >
+                        <p className="font-serif-d history-text">{c.original}</p>
+                        <p className="history-meta">
+                          {MODES.find((m) => m.id === c.mode)?.label} ·{" "}
+                          {new Date(c.created_at).toLocaleString(undefined, {
+                            day: "numeric",
+                            month: "short",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                          {c.status === "complete" && c.score !== null
+                            ? ` · Score ${c.score}`
+                            : ""}
+                          {c.status === "pending" ? " · Checking…" : ""}
+                          {c.status === "failed" ? " · Didn't finish" : ""}
+                        </p>
+                      </button>
+                      {c.status === "complete" && c.score !== null && (
+                        <span
+                          className="history-score"
+                          style={{
+                            background:
+                              c.score >= 75
+                                ? "var(--accent-soft)"
+                                : c.score >= 50
+                                  ? "var(--type-spelling-bg)"
+                                  : "var(--type-grammar-bg)",
+                            color:
+                              c.score >= 75
+                                ? "var(--accent)"
+                                : c.score >= 50
+                                  ? "var(--type-spelling)"
+                                  : "var(--type-grammar)",
+                          }}
+                          role="img"
+                          aria-label={`Score ${c.score} out of 100`}
+                        >
+                          {c.score}
+                        </span>
+                      )}
                     </div>
                     <div className="history-actions">
                       <button
-                        className="btn btn-small"
-                        onClick={() => openHistoryItem(item)}
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => openCheck(c)}
                       >
-                        Open
+                        <Icon d={I.pen} size={14} /> Open
                       </button>
+                      {c.status === "complete" && c.corrected && (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          aria-label="Copy the clean version of this check"
+                          onClick={() => copyText(c.corrected)}
+                        >
+                          <Icon d={I.copy} size={14} /> Copy clean
+                        </button>
+                      )}
                       <button
-                        className="btn btn-small"
-                        onClick={() =>
-                          void copyText(item.result.corrected, "Clean version copied")
-                        }
-                      >
-                        Copy clean version
-                      </button>
-                      <button
-                        className="btn btn-small"
+                        type="button"
+                        className="btn-ghost"
+                        aria-label="Check this text again"
+                        disabled={checking}
                         onClick={() => {
-                          setText(item.original);
-                          setMode(item.mode);
-                          setView("write");
-                          setResult(null);
-                          setError(null);
+                          setConfirmDeleteId(null);
+                          openCheck(c);
+                          retryCheck(c);
                         }}
                       >
-                        Re-check
+                        <Icon d={I.redo} size={14} /> Re-check
                       </button>
                       <button
-                        className="btn btn-small btn-ghost"
-                        onClick={() => deleteHistoryItem(item.id)}
+                        type="button"
+                        className="btn-ghost history-delete"
+                        aria-label={
+                          confirmDeleteId === c.id
+                            ? "Tap again to permanently delete this check"
+                            : "Delete this check from history"
+                        }
+                        onClick={() => {
+                          if (confirmDeleteId === c.id) {
+                            setConfirmDeleteId(null);
+                            deleteCheck(c);
+                          } else {
+                            setConfirmDeleteId(c.id);
+                            showToast("Tap Delete again to remove it for good.");
+                          }
+                        }}
                       >
-                        Delete
+                        <Icon d={I.trash} size={14} />{" "}
+                        {confirmDeleteId === c.id ? "Delete for good?" : "Delete"}
                       </button>
                     </div>
-                  </div>
-                </article>
-              ))
+                  </li>
+                ))}
+              </ul>
             )}
-          </>
+          </section>
         )}
 
-        {view === "settings" && (
-          <>
-            <h1 className="page-title">Settings</h1>
-            <p className="page-sub">Saved in this browser.</p>
-            <section className="card">
-              <div className="setting-row">
-                <div>
-                  <div className="label">Theme</div>
-                  <div className="desc">Light or dark appearance.</div>
-                </div>
-                <div className="segmented" role="group" aria-label="Theme">
-                  {(["light", "dark"] as Theme[]).map((t) => (
-                    <button
-                      key={t}
-                      className={theme === t ? "active" : ""}
-                      onClick={() => setTheme(t)}
-                    >
-                      {t === "light" ? "Light" : "Dark"}
-                    </button>
-                  ))}
-                </div>
+        {tab === "settings" && (
+          <section aria-label="Settings" className="page-col">
+            <h2 className="font-serif-d page-title">Settings</h2>
+
+            <div className="card settings-card">
+              <h3>Theme</h3>
+              <p className="settings-desc">
+                Light is easy on the eyes in the day; dark at night.
+              </p>
+              <div className="settings-options" role="group" aria-label="Theme">
+                {(["light", "dark"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className="chip"
+                    data-active={theme === t}
+                    aria-pressed={theme === t}
+                    onClick={() => changeTheme(t)}
+                  >
+                    <Icon d={t === "light" ? I.sun : I.moon} size={16} /> {t}
+                  </button>
+                ))}
               </div>
-              <div className="setting-row">
-                <div>
-                  <div className="label">English variant</div>
-                  <div className="desc">Spelling used in corrections.</div>
-                </div>
-                <div className="segmented" role="group" aria-label="English variant">
-                  {(["british", "american"] as Variant[]).map((v) => (
-                    <button
-                      key={v}
-                      className={variant === v ? "active" : ""}
-                      onClick={() => {
-                        setVariant(v);
-                        save(LS.variant, v);
-                      }}
-                    >
-                      {v === "british" ? "British" : "American"}
-                    </button>
-                  ))}
-                </div>
+            </div>
+
+            <div className="card settings-card">
+              <h3>English variant</h3>
+              <p className="settings-desc">
+                Spelling used in your clean version — British: organise, colour.
+                American: organize, color.
+              </p>
+              <div
+                className="settings-options"
+                role="group"
+                aria-label="English variant"
+              >
+                {(["british", "american"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className="chip"
+                    data-active={variant === v}
+                    aria-pressed={variant === v}
+                    onClick={() => changeVariant(v)}
+                  >
+                    {v}
+                  </button>
+                ))}
               </div>
-              <div className="setting-row">
-                <div>
-                  <div className="label">Default mode</div>
-                  <div className="desc">The mode selected when Grammora opens.</div>
-                </div>
-                <select
-                  className="select"
-                  value={defaultMode}
-                  aria-label="Default mode"
-                  onChange={(e) => {
-                    const next = e.target.value as Mode;
-                    setDefaultMode(next);
-                    save(LS.defaultMode, next);
-                  }}
-                >
-                  {MODES.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
+            </div>
+
+            <div className="card settings-card">
+              <h3>Default mode</h3>
+              <p className="settings-desc">
+                The mode selected when you open Grammora.
+              </p>
+              <div
+                className="settings-options"
+                role="group"
+                aria-label="Default mode"
+              >
+                {MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="chip plain"
+                    data-active={defaultMode === m.id}
+                    aria-pressed={defaultMode === m.id}
+                    onClick={() => {
+                      changeDefaultMode(m.id);
+                      showToast(`Default mode: ${m.label}.`);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
               </div>
-              <div className="setting-row">
-                <div>
-                  <div className="label">History and draft</div>
-                  <div className="desc">
-                    Stored only in this browser, never on the server.
-                  </div>
-                </div>
-                <button
-                  className="btn btn-small"
-                  onClick={() => {
-                    if (!window.confirm("Delete all history and the saved draft?")) return;
-                    setHistory([]);
-                    save(LS.history, []);
-                    save(LS.draft, "");
-                    showToast("History and draft deleted");
-                  }}
-                >
-                  Delete all
-                </button>
-              </div>
-            </section>
-          </>
+            </div>
+
+            <p className="settings-note">
+              Grammora checks your writing with a free AI model, usually in a few
+              seconds. The free service has a generous daily limit; at very busy
+              times a check may take longer or ask you to try again. Your past
+              checks are saved in History.
+            </p>
+          </section>
         )}
       </main>
 
-      {view === "write" && (
-        <div className="bottom-bar">
-          <div className="bottom-inner">
-            <button
-              className="btn btn-primary"
-              onClick={() => void runCheck()}
-              disabled={checking}
-            >
-              {checking ? "Checking…" : "Check writing"}
-            </button>
-            {result && (
+      {/* Bottom bar: check action + navigation */}
+      <div className="bottom-wrap">
+        {tab === "write" && (
+          <div className="action-bar-outer">
+            <div className="card action-bar">
               <button
-                className="btn"
-                onClick={() => void copyText(result.corrected, "Clean version copied")}
+                type="button"
+                className="btn-ghost"
+                onClick={pasteFromClipboard}
+                aria-label="Paste from clipboard"
               >
-                Copy result
+                <Icon d={I.paste} size={17} />{" "}
+                <span className="action-label">Paste</span>
               </button>
-            )}
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={checking}
+                onClick={requestCheck}
+              >
+                <Icon d={I.spark} size={18} />
+                {checking ? "Checking…" : "Check writing"}
+              </button>
+              {activeCheck?.status === "complete" ? (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => copyText(activeCheck.corrected)}
+                  aria-label="Copy clean version"
+                >
+                  <Icon d={I.copy} size={17} />{" "}
+                  <span className="action-label">Copy</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={!text && activeCheckId === null}
+                  onClick={clearEditor}
+                  aria-label="Clear text"
+                >
+                  <Icon d={I.x} size={17} />{" "}
+                  <span className="action-label">Clear</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+        <nav aria-label="Main" className="glass bottom-nav">
+          <div className="bottom-nav-inner">
+            {(
+              [
+                { id: "write", label: "Write", icon: I.pen },
+                { id: "history", label: "History", icon: I.clock },
+                { id: "settings", label: "Settings", icon: I.gear },
+              ] as { id: Tab; label: string; icon: string }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={tab === item.id ? "page" : undefined}
+                onClick={() => {
+                  setTab(item.id);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className={`nav-tab${tab === item.id ? " active" : ""}`}
+              >
+                <span className="nav-icon">
+                  <Icon d={item.icon} size={20} />
+                </span>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+      </div>
 
       {toast && (
-        <div className="toast" role="status">
-          <span>{toast.message}</span>
-          {toast.undo && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`rise toast${tab === "write" ? "" : " no-action-bar"}`}
+        >
+          <span className="toast-msg">{toast}</span>
+          {toastUndo !== null && (
             <button
+              type="button"
+              className="toast-undo"
               onClick={() => {
-                toast.undo?.();
-                setToast(null);
+                setText(toastUndo.text);
+                setActiveCheckId(toastUndo.checkId);
+                setMode(toastUndo.mode);
+                setVariant(toastUndo.variant);
+                setHandled(toastUndo.handled);
+                setToast("");
+                setToastUndo(null);
+                window.clearTimeout(toastTimer.current);
               }}
             >
-              Undo
+              <Icon d={I.undo} size={15} /> Undo
             </button>
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }

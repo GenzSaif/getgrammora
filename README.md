@@ -1,6 +1,6 @@
-# Grammora — AI Writing Assistant
+# Grammora — Writing Assistant
 
-Grammora is a free, Grammarly-style writing assistant. Paste your writing and
+Grammora is a free writing assistant — the same Grammora as the app, on the web. Paste your writing and
 it checks grammar, spelling and clarity in seconds, with a score, tone
 detection, a highlighted clean version and explained suggestions. Rewrite
 modes include formal, friendly, concise, academic and simplify, plus
