@@ -140,9 +140,10 @@ type Attempt =
 
 /**
  * One chat-completion attempt against an OpenAI-compatible endpoint.
- * A rate-limit/quota failure is reported distinctly so the caller can
- * decide whether a fallback attempt is allowed; every other failure is
- * final. Provider details never leave this function.
+ * Any failure — rate limit, timeout, network error, generic HTTP error
+ * or an unreadable result — is reported as a non-ok status so the
+ * caller can move on to the next provider in the chain. Provider
+ * details never leave this function.
  */
 async function callChat(
   url: string,
@@ -242,7 +243,8 @@ export async function POST(request: NextRequest) {
   }
 
   const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
+  const fallbackKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey && !fallbackKey) {
     return NextResponse.json(
       { error: "The writing service is not configured yet. Please try again later." },
       { status: 503 },
@@ -251,70 +253,55 @@ export async function POST(request: NextRequest) {
 
   const prompt = buildPrompt(text, mode, variant);
 
-  const primary = await callChat(
-    "https://api.groq.com/openai/v1/chat/completions",
-    apiKey,
-    "openai/gpt-oss-120b",
-    prompt,
-    45000,
-  );
-  if (primary.status === "ok") {
-    return NextResponse.json(primary.result);
-  }
-
-  if (primary.status === "rate_limited") {
-    // The primary free quota is exhausted. Only now — never as a first
-    // choice and never for other errors — retry once via the fallback
-    // provider, if one is configured.
-    const fallbackKey = process.env.OPENROUTER_API_KEY;
-    if (fallbackKey) {
-      const fallback = await callChat(
-        "https://openrouter.ai/api/v1/chat/completions",
-        fallbackKey,
-        "meta/muse-ember-1.1:free",
-        prompt,
-        90000,
-      );
-      if (fallback.status === "ok") {
-        return NextResponse.json(fallback.result);
-      }
-      // The first fallback failed too (rate limit, error, timeout or an
-      // unreadable result). Only in that case, one last attempt via the
-      // second fallback model before giving up.
-      const lastResort = await callChat(
-        "https://openrouter.ai/api/v1/chat/completions",
-        fallbackKey,
-        "nvidia/nemotron-3-ultra-550b-a55b:free",
-        prompt,
-        120000,
-      );
-      if (lastResort.status === "ok") {
-        return NextResponse.json(lastResort.result);
-      }
+  // Primary provider first, whenever it is configured. If it is not
+  // configured, or it fails for any reason — rate limit, timeout,
+  // network error, generic HTTP error or an unreadable result — the
+  // backups below take over, in order.
+  if (apiKey) {
+    const primary = await callChat(
+      "https://api.groq.com/openai/v1/chat/completions",
+      apiKey,
+      "openai/gpt-oss-120b",
+      prompt,
+      45000,
+    );
+    if (primary.status === "ok") {
+      return NextResponse.json(primary.result);
     }
-    return NextResponse.json(
-      {
-        error:
-          "The free writing service is busy right now. Please wait a minute and try again.",
-      },
-      { status: 429 },
-    );
   }
 
-  if (primary.status === "timeout") {
-    return NextResponse.json(
-      { error: "The writing service took too long. Please try again." },
-      { status: 502 },
+  if (fallbackKey) {
+    const fallback = await callChat(
+      "https://openrouter.ai/api/v1/chat/completions",
+      fallbackKey,
+      "meta/muse-ember-1.1:free",
+      prompt,
+      90000,
     );
-  }
-  if (primary.status === "unreadable") {
-    return NextResponse.json(
-      { error: "The result could not be read. Please try again." },
-      { status: 502 },
+    if (fallback.status === "ok") {
+      return NextResponse.json(fallback.result);
+    }
+    // The first backup failed too (rate limit, error, timeout or an
+    // unreadable result). Only in that case, one last attempt via the
+    // second backup model before giving up.
+    const lastResort = await callChat(
+      "https://openrouter.ai/api/v1/chat/completions",
+      fallbackKey,
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+      prompt,
+      120000,
     );
+    if (lastResort.status === "ok") {
+      return NextResponse.json(lastResort.result);
+    }
   }
+
+  // Every configured provider failed.
   return NextResponse.json(
-    { error: "The writing service could not complete this check. Please try again." },
-    { status: 502 },
+    {
+      error:
+        "The free writing service is busy right now. Please wait a minute and try again.",
+    },
+    { status: 429 },
   );
 }
