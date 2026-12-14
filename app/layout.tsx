@@ -1,5 +1,6 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Newsreader, Public_Sans } from "next/font/google";
+import ServiceWorkerRegister from "./sw-register";
 import "./globals.css";
 
 const publicSans = Public_Sans({
@@ -15,10 +16,26 @@ const newsreader = Newsreader({
   variable: "--font-newsreader",
 });
 
+export const viewport: Viewport = {
+  themeColor: "#0a7d57",
+  viewportFit: "cover",
+};
+
 export const metadata: Metadata = {
   title: "Grammora — Writing Assistant",
   description:
     "Check grammar, spelling and clarity in seconds. Rewrite formal, friendly, concise or academic, and turn Bangla into polished English. Free to use.",
+  appleWebApp: {
+    capable: true,
+    title: "Grammora",
+    statusBarStyle: "default",
+  },
+  icons: {
+    apple: "/icons/apple",
+  },
+  other: {
+    "apple-mobile-web-app-capable": "yes",
+  },
   openGraph: {
     title: "Grammora — Writing Assistant",
     description:
@@ -42,6 +59,7 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body className={`${publicSans.variable} ${newsreader.variable}`}>
         {children}
+        <ServiceWorkerRegister />
       </body>
     </html>
   );

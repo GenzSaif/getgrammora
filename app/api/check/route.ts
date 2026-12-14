@@ -245,26 +245,87 @@ async function callChat(
 // (the platform may cap this by plan).
 export const maxDuration = 300;
 
+/** Largest request body accepted: a 6,000-character text plus JSON overhead. */
+const MAX_BODY_BYTES = 32 * 1024;
+
+/** Every API response is private to the caller and must never be cached. */
+function jsonResponse(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+/**
+ * Same-origin guard. Browsers always send an Origin header on a POST
+ * fetch, so a request with neither Origin nor Referer — or one whose
+ * Origin/Referer host differs from the site's own Host — is not coming
+ * from the Grammora page and is refused. This keeps scripts and other
+ * websites from spending the owner's AI quota through this endpoint.
+ */
+function isSameOrigin(request: NextRequest): boolean {
+  const host = request.headers.get("host");
+  if (!host) return false;
+  const origin = request.headers.get("origin");
+  const referer = request.headers.get("referer");
+  if (!origin && !referer) return false;
+  for (const value of [origin, referer]) {
+    if (!value) continue;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    if (url.host !== host) return false;
+  }
+  return true;
+}
+
 export async function POST(request: NextRequest) {
+  if (!isSameOrigin(request)) {
+    return jsonResponse({ error: "Request not allowed." }, 403);
+  }
+
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    return jsonResponse({ error: "Invalid request." }, 415);
+  }
+
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return jsonResponse({ error: "Invalid request." }, 413);
+  }
+
   const ip =
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     request.headers.get("x-real-ip") ||
     "unknown";
   if (rateLimited(ip)) {
-    return NextResponse.json(
+    return jsonResponse(
       {
         error:
           "You have reached the free check limit for this hour. Please try again later.",
       },
-      { status: 429 },
+      429,
     );
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return jsonResponse({ error: "Invalid request." }, 400);
+  }
+  if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+    return jsonResponse({ error: "Invalid request." }, 413);
   }
 
   let body: { text?: unknown; mode?: unknown; variant?: unknown };
   try {
-    body = (await request.json()) as typeof body;
+    body = JSON.parse(rawBody) as typeof body;
   } catch {
-    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+    return jsonResponse({ error: "Invalid request." }, 400);
   }
 
   const text = typeof body.text === "string" ? body.text : "";
@@ -272,29 +333,26 @@ export async function POST(request: NextRequest) {
   const variant: Variant = body.variant === "american" ? "american" : "british";
 
   if (!text.trim()) {
-    return NextResponse.json(
-      { error: "Write or paste some text first." },
-      { status: 400 },
-    );
+    return jsonResponse({ error: "Write or paste some text first." }, 400);
   }
   if (text.length > CHAR_LIMIT) {
-    return NextResponse.json(
+    return jsonResponse(
       {
         error: `Text is too long. The limit is ${CHAR_LIMIT.toLocaleString()} characters.`,
       },
-      { status: 400 },
+      400,
     );
   }
   if (!(mode in MODE_INSTRUCTIONS)) {
-    return NextResponse.json({ error: "Unknown mode." }, { status: 400 });
+    return jsonResponse({ error: "Unknown mode." }, 400);
   }
 
   const apiKey = process.env.GROQ_API_KEY;
   const fallbackKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey && !fallbackKey) {
-    return NextResponse.json(
+    return jsonResponse(
       { error: "The writing service is not configured yet. Please try again later." },
-      { status: 503 },
+      503,
     );
   }
 
@@ -316,7 +374,7 @@ export async function POST(request: NextRequest) {
       { reasoning_effort: "low" },
     );
     if (primary.status === "ok") {
-      return NextResponse.json(primary.result);
+      return jsonResponse(primary.result);
     }
   }
 
@@ -329,7 +387,7 @@ export async function POST(request: NextRequest) {
       90000,
     );
     if (fallback.status === "ok") {
-      return NextResponse.json(fallback.result);
+      return jsonResponse(fallback.result);
     }
     // The first backup failed too (rate limit, error, timeout or an
     // unreadable result). Only in that case, one last attempt via the
@@ -342,16 +400,16 @@ export async function POST(request: NextRequest) {
       120000,
     );
     if (lastResort.status === "ok") {
-      return NextResponse.json(lastResort.result);
+      return jsonResponse(lastResort.result);
     }
   }
 
   // Every configured provider failed.
-  return NextResponse.json(
+  return jsonResponse(
     {
       error:
         "The free writing service is busy right now. Please wait a minute and try again.",
     },
-    { status: 429 },
+    429,
   );
 }
