@@ -83,3 +83,5 @@ lib/
 - The AI provider is never named in the UI.
 - The server sends a browser-like `User-Agent` header with the AI request;
   without it the provider returns 403. Keep that header.
+
+<!-- fallback chain: Groq, then Muse Ember, then Nemotron -->
