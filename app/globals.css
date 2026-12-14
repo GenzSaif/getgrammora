@@ -1,7 +1,6 @@
 /* Grammora — same design system as the Grammora app.
-   Light sage/emerald by default; dark is fully dark: a near-black
-   green-tinted backdrop with clearly layered surfaces and a vivid
-   emerald/teal accent. */
+   Light sage/emerald by default; dark is a modern black monochrome
+   theme: true-black backdrop, neutral charcoal layers, white accent. */
 
 :root {
   color-scheme: light;
@@ -34,32 +33,33 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  /* Fully dark: near-black green-tinted base, each surface layer a clear
-     step lighter, hairline borders soft but visible, near-white text. */
-  --bg: #0a0f0d;
-  --surface: #131c17;
-  --surface-2: #1a2620;
-  --elevated: #1e2c24;
-  --header-bg: rgba(10, 15, 13, 0.82);
-  --text: #eef5f0;
-  --dim: #9db3a6;
-  --border: #26362d;
-  --accent: #2fd68f;
-  --accent-strong: #5fe8ae;
-  --accent-2: #3fd8c7;
-  --accent-soft: #123528;
-  --on-accent: #032117;
-  --danger: #ff9d8a;
-  --warn: #f0c979;
-  --toast-bg: #1e2c24;
-  --toast-text: #eef5f0;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.45), 0 14px 34px -18px rgba(0, 0, 0, 0.8);
-  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 20px rgba(0, 0, 0, 0.5), 0 26px 52px -18px rgba(0, 0, 0, 0.85);
-  --type-grammar: #ffb0a3;  --type-grammar-bg: rgba(255, 138, 122, 0.16);
-  --type-spelling: #f4cf8a; --type-spelling-bg: rgba(232, 180, 90, 0.17);
-  --type-punctuation: #d0bcff; --type-punctuation-bg: rgba(165, 134, 240, 0.19);
-  --type-clarity: #a5d8f5;  --type-clarity-bg: rgba(110, 175, 230, 0.17);
-  --type-tone: #f7b8d0;     --type-tone-bg: rgba(230, 130, 170, 0.17);
+  /* Modern black monochrome: true-black base, neutral charcoal layers,
+     soft neutral hairlines, white accent with black on-accent text.
+     No colour tint anywhere in the chrome. */
+  --bg: #000000;
+  --surface: #121212;
+  --surface-2: #1c1c1c;
+  --elevated: #222222;
+  --header-bg: rgba(0, 0, 0, 0.8);
+  --text: #f5f5f5;
+  --dim: #a3a3a3;
+  --border: #262626;
+  --accent: #ffffff;
+  --accent-strong: #ffffff;
+  --accent-2: #d4d4d4;
+  --accent-soft: #262626;
+  --on-accent: #000000;
+  --danger: #f87171;
+  --warn: #e5b95c;
+  --toast-bg: #1c1c1c;
+  --toast-text: #f5f5f5;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.6), 0 14px 34px -18px rgba(0, 0, 0, 0.9);
+  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 20px rgba(0, 0, 0, 0.65), 0 26px 52px -18px rgba(0, 0, 0, 0.95);
+  --type-grammar: #fca5a5;  --type-grammar-bg: rgba(248, 113, 113, 0.12);
+  --type-spelling: #e7c476; --type-spelling-bg: rgba(234, 179, 8, 0.12);
+  --type-punctuation: #c4b5fd; --type-punctuation-bg: rgba(167, 139, 250, 0.13);
+  --type-clarity: #93c5fd;  --type-clarity-bg: rgba(96, 165, 250, 0.13);
+  --type-tone: #f9a8d4;     --type-tone-bg: rgba(244, 114, 182, 0.12);
 }
 
 * { box-sizing: border-box; }
@@ -108,10 +108,10 @@ ul { padding: 0; list-style: none; }
   font-family: var(--font-newsreader), "Newsreader", Georgia, "Times New Roman", serif;
 }
 
-/* Atmospheric dark backdrop: a near-black green-tinted gradient wash with
-   restrained emerald and teal ambient light, fixed behind the content so
-   every screen — empty, checking, results, history, settings — feels
-   fully dark with quiet depth, never flat black. */
+/* Modern black backdrop: a true-black gradient wash with the faintest
+   neutral white ambient light, fixed behind the content so every
+   screen — empty, checking, results, history, settings — feels
+   fully black with quiet depth. No colour tint. */
 .app-shell {
   position: relative;
   min-height: 100vh;
@@ -120,7 +120,7 @@ ul { padding: 0; list-style: none; }
   color: var(--text);
 }
 [data-theme="dark"].app-shell {
-  background: linear-gradient(180deg, #0e1713 0%, #0a0f0d 45%, #070b09 100%);
+  background: linear-gradient(180deg, #0a0a0a 0%, #000000 45%, #000000 100%);
 }
 [data-theme="dark"].app-shell::before {
   content: "";
@@ -128,49 +128,50 @@ ul { padding: 0; list-style: none; }
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(560px 380px at 12% -6%, rgba(47, 214, 143, 0.12), transparent 65%),
-    radial-gradient(520px 360px at 96% 4%, rgba(63, 216, 199, 0.09), transparent 65%),
-    radial-gradient(720px 520px at 50% 112%, rgba(47, 214, 143, 0.06), transparent 65%);
+    radial-gradient(560px 380px at 12% -6%, rgba(255, 255, 255, 0.05), transparent 65%),
+    radial-gradient(520px 360px at 96% 4%, rgba(255, 255, 255, 0.035), transparent 65%),
+    radial-gradient(720px 520px at 50% 112%, rgba(255, 255, 255, 0.025), transparent 65%);
 }
 [data-theme="dark"] .card {
-  background: linear-gradient(180deg, #16211b 0%, #111915 100%);
-  border-color: #2a3d32;
+  background: linear-gradient(180deg, #151515 0%, #0f0f0f 100%);
+  border-color: #262626;
 }
 [data-theme="dark"] .editor-card {
-  background: linear-gradient(180deg, #17231c 0%, #121b16 100%);
+  background: linear-gradient(180deg, #171717 0%, #111111 100%);
 }
 [data-theme="dark"] .chip {
-  background: #16211b;
-  border-color: #2a3d32;
+  background: #141414;
+  border-color: #262626;
   color: var(--dim);
 }
-[data-theme="dark"] .chip:hover { color: var(--text); border-color: #3d5a49; }
+[data-theme="dark"] .chip:hover { color: var(--text); border-color: #404040; }
 [data-theme="dark"] .chip[data-active="true"] {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: var(--on-accent);
   border-color: transparent;
-  box-shadow: 0 8px 22px -8px rgba(47, 214, 143, 0.5);
+  box-shadow: 0 8px 22px -8px rgba(255, 255, 255, 0.22);
 }
 [data-theme="dark"] .btn-ghost {
-  background: #16211b;
-  border-color: #2a3d32;
+  background: #141414;
+  border-color: #262626;
 }
-[data-theme="dark"] .btn-ghost:hover:not(:disabled) { background: #1e2c24; border-color: #3d5a49; }
+[data-theme="dark"] .btn-ghost:hover:not(:disabled) { background: #1f1f1f; border-color: #404040; }
 [data-theme="dark"] .btn-primary {
-  box-shadow: 0 8px 24px -8px rgba(47, 214, 143, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 24px -8px rgba(255, 255, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 [data-theme="dark"] .btn-primary:hover:not(:disabled) {
-  box-shadow: 0 10px 28px -8px rgba(47, 214, 143, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: 0 10px 28px -8px rgba(255, 255, 255, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 [data-theme="dark"] .btn-primary:disabled { box-shadow: none; }
 [data-theme="dark"] .logo-mark {
-  box-shadow: 0 8px 22px -8px rgba(47, 214, 143, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 22px -8px rgba(255, 255, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 [data-theme="dark"] .editor-card:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(47, 214, 143, 0.18), var(--shadow-card);
+  border-color: #525252;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.1), var(--shadow-card);
 }
-[data-theme="dark"] .toast { border: 1px solid #2a3d32; }
+[data-theme="dark"] :focus-visible { outline-color: #a3a3a3; }
+[data-theme="dark"] .toast { border: 1px solid #2e2e2e; }
 [data-theme="dark"] .diff-del { opacity: 0.65; }
 [data-theme="dark"] textarea::placeholder,
 [data-theme="dark"] input::placeholder { opacity: 0.9; }
