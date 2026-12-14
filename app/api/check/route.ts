@@ -193,8 +193,9 @@ async function callChat(
   return { status: "ok", result };
 }
 
-// Allow time for the slower fallback attempt when it is needed.
-export const maxDuration = 180;
+// Allow time for the slower fallback attempts when they are needed
+// (the platform may cap this by plan).
+export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   const ip =
@@ -276,6 +277,19 @@ export async function POST(request: NextRequest) {
       );
       if (fallback.status === "ok") {
         return NextResponse.json(fallback.result);
+      }
+      // The first fallback failed too (rate limit, error, timeout or an
+      // unreadable result). Only in that case, one last attempt via the
+      // second fallback model before giving up.
+      const lastResort = await callChat(
+        "https://openrouter.ai/api/v1/chat/completions",
+        fallbackKey,
+        "meta/muse-ember-1.1:free",
+        prompt,
+        90000,
+      );
+      if (lastResort.status === "ok") {
+        return NextResponse.json(lastResort.result);
       }
     }
     return NextResponse.json(
